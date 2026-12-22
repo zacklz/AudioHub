@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Audio Hub">
+<defs>
+<path id="letter" d="M279 396C256 410 231 418 192 418C105 418 52 354 65 263C80 164 160 90 252 90C294 90 329 106 348 139L356 99H445L407 318Q401 354 451 338L420 415L368 391L304 422L332 263C342 202 311 164 265 164C211 164 162 209 154 261C146 312 174 344 220 344Q265 344 295 308Z"/>
+<clipPath id="clip"><use xlink:href="#letter"/></clipPath>
+<clipPath id="tile"><circle cx="256" cy="256" r="256"/></clipPath>
+<path id="wave" d="M-36 -8V16M0 -41V41M36 -21V6" fill="none" stroke-linecap="round"/>
+<radialGradient id="bg" cx=".15" cy="0" r="1.07"><stop offset="0" stop-color="#2a2c35" stop-opacity="1"/><stop offset="0.84" stop-color="#090c10" stop-opacity="1"/><stop offset="1" stop-color="#090c10" stop-opacity="1"/></radialGradient>
+<linearGradient id="base" x1=".28" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="1"/><stop offset="0.23" stop-color="#efe8df" stop-opacity="1"/><stop offset="0.63" stop-color="#a9b8cd" stop-opacity="1"/><stop offset="0.91" stop-color="#666b83" stop-opacity="1"/><stop offset="1" stop-color="#a9b8cd" stop-opacity="1"/></linearGradient>
+<radialGradient id="flare" cx=".08" cy=".67" r=".65"><stop offset="0" stop-color="#ffffff" stop-opacity="0.53"/><stop offset="0.35" stop-color="#efe8df" stop-opacity="0.41"/><stop offset="1" stop-color="#efe8df" stop-opacity="0"/></radialGradient>
+<linearGradient id="turn" x1=".10" y1=".15" x2=".62" y2=".99"><stop offset="0" stop-color="#666b83" stop-opacity="0.84"/><stop offset="0.28" stop-color="#efe8df" stop-opacity="0.8"/><stop offset="0.52" stop-color="#efe8df" stop-opacity="1"/><stop offset="0.84" stop-color="#a9b8cd" stop-opacity="1"/><stop offset="1" stop-color="#efe8df" stop-opacity="1"/></linearGradient>
+<linearGradient id="seam" x1="0" y1=".45" x2=".88" y2=".56"><stop offset="0" stop-color="#090c10" stop-opacity="0"/><stop offset="0.4" stop-color="#666b83" stop-opacity="0.07"/><stop offset="0.68" stop-color="#666b83" stop-opacity="0.46"/><stop offset="1" stop-color="#090c10" stop-opacity="0.75"/></linearGradient>
+<linearGradient id="rim" x1=".24" y1="0" x2=".64" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="1"/><stop offset="0.29" stop-color="#ffffff" stop-opacity="0.56"/><stop offset="0.58" stop-color="#ffffff" stop-opacity="0.83"/><stop offset="0.83" stop-color="#ffffff" stop-opacity="0.43"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.96"/></linearGradient>
+<linearGradient id="glass" x1=".22" y1="0" x2=".44" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/><stop offset="0.16" stop-color="#ffffff" stop-opacity="0.13"/><stop offset="0.39" stop-color="#ffffff" stop-opacity="0"/><stop offset="0.74" stop-color="#ffffff" stop-opacity="0"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.21"/></linearGradient>
+<linearGradient id="voice" x1="0" x2=".7" y1="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="1"/><stop offset="0.48" stop-color="#ff8850" stop-opacity="1"/><stop offset="1" stop-color="#ff8850" stop-opacity="1"/></linearGradient>
+<filter id="aura" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="30"/></filter>
+<filter id="blur" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="8"/></filter>
+<filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.5"/></filter>
+</defs>
+<g clip-path="url(#tile)">
+<rect width="512" height="512" fill="url(#bg)"/>
+<g transform="translate(25.6 25.6) scale(.9)">
+<use xlink:href="#letter" fill="url(#base)" filter="url(#aura)" opacity=".42"/>
+<use xlink:href="#letter" fill="url(#base)" filter="url(#blur)" opacity=".25"/>
+<g clip-path="url(#clip)">
+<use xlink:href="#letter" fill="url(#base)"/>
+<use xlink:href="#letter" fill="url(#flare)"/>
+<path d="M199 78H365L335 256Q285 151 198 159Z" fill="url(#seam)"/>
+<path d="M332 263Q348 161 248 164Q334 165 356 99H445L407 318Q401 354 451 338L420 415L368 391L304 422Z" fill="url(#turn)"/>
+<path d="M332 263L356 99H445L407 318Q401 354 451 338L420 415L368 391L304 422Z" fill="url(#base)" opacity=".32"/>
+<use xlink:href="#letter" fill="url(#glass)"/>
+<use xlink:href="#letter" fill="none" stroke="url(#rim)" stroke-width="19" filter="url(#blur)" opacity=".48"/>
+<use xlink:href="#letter" fill="none" stroke="url(#rim)" stroke-width="7" filter="url(#soft)" opacity=".8"/>
+<use xlink:href="#letter" fill="none" stroke="url(#rim)" stroke-width="5"/>
+<path d="M78 233C101 157 171 99 244 96M356 104H438L412 252M308 417L367 386L415 409" stroke="#fff" stroke-width="4" fill="none" filter="url(#soft)" opacity=".54"/>
+</g>
+<g transform="translate(242 254) skewX(-10)">
+<use xlink:href="#wave" stroke="#ff8850" stroke-width="23" filter="url(#blur)" opacity=".45"/>
+<use xlink:href="#wave" stroke="url(#voice)" stroke-width="23"/>
+</g>
+</g></g></svg>

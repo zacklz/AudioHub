@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+config/
+data/
+secrets/
+media_dev/
+frontend/node_modules/
+frontend/dist/
+*.log
+*.part
+*.db
+*.sqlite*
+.env*
+audioget.config.json
