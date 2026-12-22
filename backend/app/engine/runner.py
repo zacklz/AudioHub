@@ -535,17 +535,28 @@ class TaskRunner:
                     except LoginExpired as ex:
                         # PRD §5.2/§5.3: abort immediately, DO NOT burn attempts!
                         save_manifest(out_dir, manifest)
+                        done_cnt, total_cnt = count_completed(manifest)
                         self.db.set_account_health(source, "expired", str(ex))
                         self.db.update_task(
                             task_id,
                             status="paused",
                             pause_reason="auth_expired",
+                            done_episodes=done_cnt,
+                            total_episodes=total_cnt,
                             last_error=str(ex),
                         )
                         self._log(task_id, f"登录态失效，已立即中止（不消耗重试次数）：{ex}", level="ERROR")
                         self._emit(
                             "account.expired",
-                            {"source": source, "task_id": task_id, "message": str(ex)},
+                            {
+                                "source": source,
+                                "task_id": task_id,
+                                "title": clean_book,
+                                "done": done_cnt,
+                                "total": total_cnt,
+                                "reason": "auth_expired",
+                                "message": str(ex),
+                            },
                             task_id=task_id,
                             severity="error",
                         )
@@ -620,18 +631,24 @@ class TaskRunner:
                             )
                             if decision["should_pause"]:
                                 save_manifest(out_dir, manifest)
+                                done_cnt, total_cnt = count_completed(manifest)
                                 self.db.set_account_health(source, "risk_limited", msg)
                                 self.db.update_task(
                                     task_id,
                                     status="paused",
                                     pause_reason="risk_cooldown",
+                                    done_episodes=done_cnt,
+                                    total_episodes=total_cnt,
                                     last_error=f"风控冷却封顶（{cd}s）仍失败，已自动暂停：{msg}",
                                 )
                                 self._emit(
                                     "task.paused",
                                     {
                                         "task_id": task_id,
+                                        "title": clean_book,
                                         "source": source,
+                                        "done": done_cnt,
+                                        "total": total_cnt,
                                         "reason": "risk_cooldown",
                                         "message": msg,
                                     },
@@ -790,6 +807,9 @@ class TaskRunner:
         if reason == "cancel":
             self.db.update_task(task_id, status="cancelled", pause_reason=None)
             self._log(task_id, "任务已取消")
+        elif reason == "shutdown":
+            self.db.update_task(task_id, status="paused", pause_reason="shutdown")
+            self._log(task_id, "容器停机暂停（重启后将自动恢复下载）")
         else:
             self.db.update_task(task_id, status="paused", pause_reason="user")
             self._log(task_id, "任务已暂停")

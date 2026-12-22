@@ -211,8 +211,9 @@ class Database:
                 SELECT * FROM tasks
                 WHERE status IN ('running', 'reconciling')
                    OR (status = 'created' AND task_type != 'trial')
+                   OR (status = 'paused' AND pause_reason = 'shutdown')
                 ORDER BY
-                    CASE status WHEN 'running' THEN 1 WHEN 'reconciling' THEN 2 ELSE 3 END,
+                    CASE status WHEN 'running' THEN 1 WHEN 'reconciling' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END,
                     created_at ASC
                 """
             ).fetchall()

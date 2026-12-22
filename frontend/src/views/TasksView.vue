@@ -107,7 +107,7 @@
                   <span v-if="t.params?.fallback_sources?.length" class="badge badge-muted">
                     +{{ t.params.fallback_sources.length }}备源
                   </span>
-                  <span v-if="t.pause_reason">暂停原因：{{ t.pause_reason }}</span>
+                  <span v-if="t.pause_reason">暂停原因：{{ pauseReasonLabel(t.pause_reason) }}</span>
                   <span v-if="t.next_resume_at">预计继续：{{ t.next_resume_at }}</span>
                 </div>
               </td>
@@ -394,6 +394,17 @@ function formatSpeed(bps) {
 
 function speedProfileLabel(p) {
   return ({ conservative: '稳健模式', standard: '标准模式', custom: '自定义' })[p] || (p || '-')
+}
+
+function pauseReasonLabel(r) {
+  return ({
+    max_per_run: '阶段自动休息',
+    daily_quota: '今日配额已满',
+    risk_cooldown: '触发限流风控',
+    auth_expired: '登录态失效',
+    user: '手动暂停',
+    shutdown: '重启暂停待恢复',
+  })[r] || r
 }
 
 function queueHint(t) {

@@ -880,3 +880,88 @@ def test_naming_cleanup_presets_and_book_metadata_generation(tmp_env):
         assert (new_dir / "metadata.json").is_file()
         m_after = load_manifest(new_dir)
         assert m_after and m_after["episodes"][0]["file"] == "0001 - 第1集 初来乍到.mp3"
+
+
+def test_resume_while_running_does_not_clobber_status_and_clean_notifications(tmp_env):
+    import threading
+    from app.notifications.dispatcher import _format_event_text
+
+    # 1. Human-friendly notifications without raw codes or "续跑"
+    _, msg_round = _format_event_text(
+        "task.paused",
+        {
+            "title": "第九特区丨头陀渊演播丨搞笑热血都市",
+            "source": "xima",
+            "done": 658,
+            "total": 2813,
+            "reason": "max_per_run",
+            "next_resume_at": "2026-12-23 01:45:36",
+        },
+    )
+    assert "《第九特区》" in msg_round
+    assert "喜马拉雅" in msg_round
+    assert "阶段自动休息" in msg_round
+    assert "下次继续：2026-12-23 01:45:36" in msg_round
+    assert "续跑" not in msg_round
+    assert "max_per_run" not in msg_round
+
+    _, msg_risk = _format_event_text(
+        "task.paused",
+        {
+            "title": "王的女人谁敢动｜爆笑古言",
+            "source": "xima",
+            "done": 285,
+            "total": 1887,
+            "reason": "risk_cooldown",
+            "message": "baseInfo ret=1001 msg=系统繁忙，请稍后再试！",
+        },
+    )
+    assert "《王的女人谁敢动》" in msg_risk
+    assert "触发平台限流风控" in msg_risk
+    assert "限流繁忙" in msg_risk
+
+    # 2. Resume while running must NOT overwrite status='created'
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_dl(url: str, dest: str) -> int:
+        started.set()
+        release.wait(timeout=5.0)
+        Path(dest).write_bytes(b"z" * 6000)
+        return 6000
+
+    container = AppContainer(
+        config=cfg,
+        adapters={"kw": DummySource("kw", count=1), "xima": DummySource("xima", count=1), "qqvip": DummySource("qqvip", count=1)},
+        download_fn=slow_dl,
+        transcode_fn=lambda src, **kw: TranscodeResult(final_path=src, file_size=6000, duration_sec=600.0, transcoded=False),
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+    t = db.create_task(
+        task_type="download",
+        source="kw",
+        album_id="K10",
+        title="运行中重按继续测试",
+        narrator="",
+        output_dir=str(pg.staging_root / "运行中重按继续测试"),
+        profile="standard",
+        params={"sleep_sec": 0.0, "batch_size": 30, "batch_pause_sec": 0.0, "max_per_run": 10},
+        status="created",
+    )
+    try:
+        with TestClient(create_app(container)) as client:
+            assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+            container.scheduler.enqueue(t["id"])
+            assert started.wait(timeout=2.0)
+            r1 = client.post(f"/api/tasks/{t['id']}/resume")
+            assert r1.status_code == 200
+            assert r1.json()["task"]["status"] == "running"
+            r2 = client.post("/api/tasks/batch", json={"action": "resume", "task_ids": [t["id"]]})
+            assert r2.status_code == 200
+            assert client.get(f"/api/tasks/{t['id']}").json()["status"] == "running"
+    finally:
+        release.set()
+        container.scheduler.shutdown(wait_timeout=2.0)

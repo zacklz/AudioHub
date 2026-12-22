@@ -229,8 +229,12 @@ def batch_task_action(body: BatchTaskRequest, request: Request) -> Dict[str, Any
                 done_ids.append(tid)
         elif body.action == "resume":
             if task["status"] not in ("done", "cancelled"):
-                container.db.update_task(tid, status="created", pause_reason=None, next_resume_at=None)
-                container.scheduler.enqueue(tid)
+                if container.scheduler.is_running(tid):
+                    if task["status"] != "running":
+                        container.db.update_task(tid, status="running", pause_reason=None, next_resume_at=None)
+                else:
+                    container.db.update_task(tid, status="created", pause_reason=None, next_resume_at=None)
+                    container.scheduler.enqueue(tid)
                 done_ids.append(tid)
         elif body.action == "cancel":
             if container.scheduler.cancel(tid):
@@ -294,6 +298,10 @@ def resume_task(task_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task["status"] in ("done", "cancelled"):
         raise HTTPException(status_code=400, detail=f"当前状态 {task['status']} 不可恢复")
+    if container.scheduler.is_running(task_id):
+        if task["status"] != "running":
+            container.db.update_task(task_id, status="running", pause_reason=None, next_resume_at=None)
+        return {"ok": True, "already_running": True, "task": container.db.get_task(task_id)}
     container.db.update_task(task_id, status="created", pause_reason=None, next_resume_at=None)
     container.scheduler.enqueue(task_id)
     return {"ok": True, "task": container.db.get_task(task_id)}

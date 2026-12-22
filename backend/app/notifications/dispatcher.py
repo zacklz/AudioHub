@@ -11,9 +11,36 @@ import httpx
 
 from app.config import AppConfig
 from app.db.repo import Database
+from app.engine.naming import clean_book_title
 from app.security import redact_dict
 
 logger = logging.getLogger("audiohub.events")
+
+_SOURCE_LABELS = {
+    "xima": "喜马拉雅",
+    "qqvip": "QQ音乐",
+    "kw": "酷我音乐",
+}
+
+_REASON_LABELS = {
+    "max_per_run": "阶段自动休息（本轮已下满上限，保护账号防风控）",
+    "daily_quota": "今日下载配额已满（保护账号，次日自动继续）",
+    "risk_cooldown": "触发平台限流风控，已暂停冷却",
+    "auth_expired": "账号登录态失效，请重新扫码或更新凭据",
+    "user": "手动暂停",
+    "shutdown": "服务重启暂停（重启后自动恢复）",
+}
+
+
+def _humanize_message(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "ret=1001" in s or "系统繁忙" in s:
+        return "提示：平台返回限流繁忙信号，建议稍后再试或恢复逐本顺序下载。"
+    if "403" in s or "429" in s or "限流" in s or "风控" in s:
+        return f"提示：平台限制访问（{s[:80]}）"
+    return s
 
 
 def _format_event_text(event_type: str, payload: Dict[str, Any]) -> Tuple[str, str]:
@@ -33,21 +60,26 @@ def _format_event_text(event_type: str, payload: Dict[str, Any]) -> Tuple[str, s
     title = titles.get(event_type, f"Audio Hub 事件：{event_type}")
     lines = [f"【Audio Hub】{title}"]
     if payload.get("title"):
-        lines.append(f"书目：{payload['title']}")
+        short_book = clean_book_title(str(payload["title"]))
+        lines.append(f"书目：《{short_book}》")
     if payload.get("source"):
-        lines.append(f"来源：{payload['source']}")
+        src_code = str(payload["source"])
+        lines.append(f"平台：{_SOURCE_LABELS.get(src_code, src_code)}")
     if "done" in payload and "total" in payload:
-        lines.append(f"进度：{payload['done']}/{payload['total']} 集")
+        lines.append(f"进度：{payload['done']} / {payload['total']} 集")
     if payload.get("reason"):
-        lines.append(f"原因：{payload['reason']}")
+        rc = str(payload["reason"])
+        lines.append(f"原因：{_REASON_LABELS.get(rc, rc)}")
     if payload.get("next_resume_at"):
-        lines.append(f"预计续跑：{payload['next_resume_at']}")
+        lines.append(f"下次继续：{payload['next_resume_at']}（自动继续，无需操作）")
     if payload.get("message"):
-        lines.append(str(payload["message"]))
+        hm = _humanize_message(str(payload["message"]))
+        if hm:
+            lines.append(hm)
     if payload.get("warning"):
         lines.append(str(payload["warning"]))
     if payload.get("missing_count"):
-        lines.append(f"缺失：{payload['missing_count']} 集")
+        lines.append(f"仍缺：{payload['missing_count']} 集")
     return title, "\n".join(lines)
 
 

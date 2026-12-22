@@ -86,11 +86,16 @@ class TaskScheduler:
             self._bg_scheduler.start()
         self.recover_running_tasks()
 
+    def is_running(self, task_id: str) -> bool:
+        with self._lock:
+            t = self._active_threads.get(task_id)
+            return bool(t and t.is_alive())
+
     def shutdown(self, wait_timeout: float = 5.0) -> None:
         with self._lock:
             threads = list(self._active_threads.values())
             for tid, ev in list(self._stop_events.items()):
-                self._stop_reasons[tid] = "pause"
+                self._stop_reasons[tid] = "shutdown"
                 ev.set()
             if self._bg_scheduler.running:
                 self._bg_scheduler.shutdown(wait=False)
