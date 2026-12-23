@@ -58,6 +58,7 @@ export const api = {
   get: (p) => apiRequest(p, { method: 'GET' }),
   post: (p, body) => apiRequest(p, { method: 'POST', body }),
   put: (p, body) => apiRequest(p, { method: 'PUT', body }),
+  patch: (p, body) => apiRequest(p, { method: 'PATCH', body }),
   del: (p) => apiRequest(p, { method: 'DELETE' }),
 }
 

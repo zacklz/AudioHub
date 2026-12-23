@@ -41,6 +41,11 @@ WORKDIR /app
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r /app/requirements.txt
 
+ARG AUDIOHUB_COMMIT=""
+ARG AUDIOHUB_BUILD_TIME=""
+ENV AUDIOHUB_COMMIT=${AUDIOHUB_COMMIT} \
+    AUDIOHUB_BUILD_TIME=${AUDIOHUB_BUILD_TIME}
+
 COPY backend/app /app/app
 COPY --from=frontend-builder /out /app/static
 COPY deploy/entrypoint.sh /usr/local/bin/entrypoint.sh

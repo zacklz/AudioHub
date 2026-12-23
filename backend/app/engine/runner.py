@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -50,6 +51,23 @@ def next_day_resume_iso(now_dt: Optional[datetime] = None) -> str:
 
 def default_download_fn(url: str, dest: str, timeout: int = 60) -> int:
     return legacy.download_to_file(url, dest, timeout=timeout)
+
+
+def _params_from_task(params_dict: Dict[str, Any]) -> RateLimitParams:
+    return RateLimitParams(
+        sleep_sec=float(params_dict.get("sleep_sec", 4.0)),
+        batch_size=int(params_dict.get("batch_size", 30)),
+        batch_pause_sec=float(params_dict.get("batch_pause_sec", 120.0)),
+        max_per_run=int(params_dict.get("max_per_run", 200)),
+        max_rounds=int(params_dict.get("max_rounds", 6)),
+        max_attempts=int(params_dict.get("max_attempts", 8)),
+        jitter_ratio=float(params_dict.get("jitter_ratio", 0.6)),
+        daily_limit=params_dict.get("daily_limit"),
+        max_per_run_pause_min=int(params_dict.get("max_per_run_pause_min", 10)),
+        min_duration_sec=int(params_dict.get("min_duration_sec", 180)),
+        transcode_kbps=int(params_dict.get("transcode_kbps", 320)),
+        cdn_workers=max(1, min(6, int(params_dict.get("cdn_workers", 1) or 1))),
+    )
 
 
 def _count_real_failures(manifest: Dict[str, Any]) -> int:
@@ -201,19 +219,7 @@ class TaskRunner:
         source = task["source"]
         album_id = task["album_id"]
         params_dict = task.get("params") or {}
-        params = RateLimitParams(
-            sleep_sec=float(params_dict.get("sleep_sec", 4.0)),
-            batch_size=int(params_dict.get("batch_size", 30)),
-            batch_pause_sec=float(params_dict.get("batch_pause_sec", 120.0)),
-            max_per_run=int(params_dict.get("max_per_run", 200)),
-            max_rounds=int(params_dict.get("max_rounds", 6)),
-            max_attempts=int(params_dict.get("max_attempts", 8)),
-            jitter_ratio=float(params_dict.get("jitter_ratio", 0.6)),
-            daily_limit=params_dict.get("daily_limit"),
-            max_per_run_pause_min=int(params_dict.get("max_per_run_pause_min", 10)),
-            min_duration_sec=int(params_dict.get("min_duration_sec", 180)),
-            transcode_kbps=int(params_dict.get("transcode_kbps", 320)),
-        )
+        params = _params_from_task(params_dict)
         skip_indices = [int(i) for i in (params_dict.get("skip") or [])]
         settings = self.config.get_settings() if self.config else {}
         naming_template = str(settings.get("naming_template") or "{index:04d} - {title}")
@@ -339,16 +345,307 @@ class TaskRunner:
                 if callable(ensure_catalog_fn):
                     ensure_catalog_fn(album_id, [str(e["id"]) for e in todo])
 
+                plan_free_fn = getattr(adapter, "plan_free", None)
+                if callable(plan_free_fn):
+                    free_ids = [str(e["id"]) for e in todo if not e.get("is_paid")]
+                    if free_ids:
+                        plan_free_fn(free_ids)
+
                 plan_fn = getattr(adapter, "plan", None)
                 if callable(plan_fn):
                     plan_fn([str(e["id"]) for e in todo])
 
+                def _reload_live_params() -> RateLimitParams:
+                    latest = self.db.get_task(task_id)
+                    if latest and isinstance(latest.get("params"), dict):
+                        return _params_from_task(latest["params"])
+                    return params
+
+                def _download_and_tag_ep(
+                    ep: Dict[str, Any],
+                    use_adapter: SourceAdapter,
+                    info: TrackDownloadInfo,
+                    kbps_limit: int,
+                ) -> Tuple[Any, int, float]:
+                    ep_idx_local = int(ep["index"])
+                    ext = legacy.EXT_BY_TYPE.get(info.media_type, "." + (info.media_type or "bin"))
+                    raw_ep_title = str(ep.get("title") or "")
+                    ep_display_title = (
+                        clean_episode_title(raw_ep_title, book_title=clean_book, index=ep_idx_local)
+                        if auto_clean
+                        else raw_ep_title
+                    )
+                    base_name = render_episode_base(
+                        naming_template,
+                        index=ep_idx_local,
+                        title=ep_display_title,
+                        album=clean_book,
+                        narrator=narrator_str,
+                        auto_clean=False,
+                    )
+                    dest = str(out_dir / (base_name + ext))
+
+                    dl_t0 = time.monotonic()
+                    got = self.download_fn(info.url, dest)
+                    dl_dt = max(0.05, time.monotonic() - dl_t0)
+                    inst_bps = float(got) / dl_dt
+                    if got < 1024:
+                        if os.path.exists(dest):
+                            os.remove(dest)
+                        raise RuntimeError(f"文件过小({got}B)")
+                    if info.size and abs(got - info.size) > info.size * 0.02:
+                        if os.path.exists(dest):
+                            os.remove(dest)
+                        stub_hint = "（CDN 残段/2的幂）" if is_power_of_two_stub(got) else ""
+                        raise RuntimeError(f"大小校验失败 got={got} expect={info.size}{stub_hint}")
+                    try:
+                        use_adapter.verify_file(dest, info)
+                    except Exception:
+                        if os.path.exists(dest):
+                            os.remove(dest)
+                        raise
+
+                    tr = self.transcode_fn(
+                        dest,
+                        source_bit_hint=info.bit,
+                        max_kbps=kbps_limit,
+                        enable_transcode=True,
+                    )
+                    if (
+                        embed_audio_meta
+                        and not getattr(tr, "ffmpeg_missing", False)
+                        and sniff_ext(tr.final_path) is not None
+                    ):
+                        total_ep_cnt = int(manifest.get("total") or 0)
+                        track_tag = f"{ep_idx_local}/{total_ep_cnt}" if total_ep_cnt > 0 else str(ep_idx_local)
+                        tagged = embed_audio_metadata(
+                            tr.final_path,
+                            title=ep_display_title or base_name,
+                            album=clean_book,
+                            artist=narrator_str,
+                            album_artist=narrator_str,
+                            track=track_tag,
+                            date=pub_year,
+                            cover_path=cover_file or None,
+                        )
+                        if tagged and os.path.exists(tr.final_path):
+                            tr.file_size = os.path.getsize(tr.final_path)
+                    return tr, got, inst_bps
+
                 self._log(task_id, f"=== 第 {rnd}/{params.max_rounds} 轮：待下载 {len(todo)} 集 ===")
                 ok_in_round = 0
+                ok_since_pause = 0
                 fail_in_round = 0
                 risk_in_round = 0
 
-                for e in todo:
+                def _mark_episode_done(
+                    ep: Dict[str, Any],
+                    tr: Any,
+                    info: TrackDownloadInfo,
+                    used_src: str,
+                    inst_bps: float = 0.0,
+                    extra_note: str = "",
+                ) -> None:
+                    nonlocal ffmpeg_warned, ok_in_round, ok_since_pause, done_this_run
+                    e_id = str(ep["id"])
+                    e_idx = int(ep["index"])
+                    if tr.ffmpeg_missing and not ffmpeg_warned:
+                        ffmpeg_warned = True
+                        self._log(task_id, tr.warning, level="WARNING")
+                        self._emit(
+                            "system.warning",
+                            {"task_id": task_id, "warning": tr.warning},
+                            task_id=task_id,
+                            severity="warning",
+                        )
+                    dur = tr.duration_sec if tr.duration_sec is not None else info.duration_sec
+                    short_warn = bool(params.min_duration_sec and dur is not None and dur < params.min_duration_sec)
+                    ep.update(
+                        done=True,
+                        file=os.path.basename(tr.final_path),
+                        size=tr.file_size,
+                        duration=dur,
+                        attempts=int(ep.get("attempts") or 0) + 1,
+                    )
+                    consecutive_ep_fails.pop(e_id, None)
+                    risk_ctrl.record_success()
+                    ok_in_round += 1
+                    ok_since_pause += 1
+                    done_this_run += 1
+                    prev_snap = self.get_speed_snapshot(task_id) or {}
+                    prev_bps = float(prev_snap.get("bytes_per_sec") or 0)
+                    ema_bps = inst_bps if prev_bps <= 0 else (0.5 * inst_bps + 0.5 * prev_bps)
+                    elapsed_min = max(0.05, (time.monotonic() - run_started_mono) / 60.0)
+                    self._set_speed_stat(
+                        task_id,
+                        bytes_per_sec=int(ema_bps),
+                        ep_per_min=round(done_this_run / elapsed_min, 1),
+                        phase="waiting",
+                    )
+                    self.db.increment_quota(used_src, download_delta=1, usage_date=self._current_usage_date())
+                    self.db.update_task_episode(
+                        task_id,
+                        e_idx,
+                        done=True,
+                        file_name=ep["file"],
+                        file_size=ep["size"],
+                        duration_sec=dur,
+                        attempts=ep["attempts"],
+                        short_warn=short_warn,
+                        last_error=None,
+                    )
+                    warn_txt = f" ⚠ 短集 {dur:.0f}s" if short_warn else ""
+                    self._log(
+                        task_id,
+                        f"✓ #{e_idx:04d} {ep.get('title', '')[:24]} ({tr.file_size // 1024}KB){extra_note}{warn_txt}",
+                    )
+
+                def _pause_for_login_expired(ex: LoginExpired) -> Dict[str, Any]:
+                    save_manifest(out_dir, manifest)
+                    done_cnt, total_cnt = count_completed(manifest)
+                    self.db.set_account_health(source, "expired", str(ex))
+                    self.db.update_task(
+                        task_id,
+                        status="paused",
+                        pause_reason="auth_expired",
+                        done_episodes=done_cnt,
+                        total_episodes=total_cnt,
+                        last_error=str(ex),
+                    )
+                    self._log(task_id, f"登录态失效，已立即中止（不消耗重试次数）：{ex}", level="ERROR")
+                    self._emit(
+                        "account.expired",
+                        {
+                            "source": source,
+                            "task_id": task_id,
+                            "title": clean_book,
+                            "done": done_cnt,
+                            "total": total_cnt,
+                            "reason": "auth_expired",
+                            "message": str(ex),
+                        },
+                        task_id=task_id,
+                        severity="error",
+                    )
+                    return self.db.get_task(task_id, include_episodes=True)  # type: ignore
+
+                def _try_fallback(ep: Dict[str, Any]) -> bool:
+                    if not (fallback_specs and self.adapters):
+                        return False
+                    e_idx = int(ep["index"])
+                    for fs in fallback_specs:
+                        bk_src = str(fs["source"])
+                        bk_alb = str(fs["album_id"])
+                        bk_key = f"{bk_src}:{bk_alb}"
+                        if bk_key in fallback_disabled:
+                            continue
+                        bk_adapter = self.adapters.get(bk_src)
+                        if not bk_adapter:
+                            fallback_disabled.add(bk_key)
+                            continue
+                        if bk_src == "qqvip" and self._daily_quota_reached(bk_src, params.daily_limit or 1300):
+                            continue
+                        if bk_key not in fallback_indices:
+                            try:
+                                _, bk_eps = bk_adapter.episodes(bk_alb)
+                                fallback_indices[bk_key] = _build_fallback_index(bk_eps) if bk_eps else None
+                            except Exception as bk_ep_ex:
+                                self._log(task_id, f"备用源 {bk_src} 读取曲目失败，本轮跳过：{bk_ep_ex}", level="WARNING")
+                                fallback_indices[bk_key] = None
+                        idx_data = fallback_indices.get(bk_key)
+                        if not idx_data:
+                            fallback_disabled.add(bk_key)
+                            continue
+                        bk_track = _match_fallback_track(idx_data, e_idx, str(ep.get("title") or ""))
+                        if not bk_track:
+                            continue
+                        try:
+                            bk_info = bk_adapter.track_url(str(bk_track.id), force_refresh=False)
+                            self._set_speed_stat(task_id, phase="downloading")
+                            bk_tr, _, bk_bps = _download_and_tag_ep(ep, bk_adapter, bk_info, params.transcode_kbps)
+                            _mark_episode_done(ep, bk_tr, bk_info, bk_src, inst_bps=bk_bps, extra_note=f" [备用源:{bk_src}]")
+                            return True
+                        except LoginExpired:
+                            fallback_disabled.add(bk_key)
+                            self._log(task_id, f"备用源 {bk_src} 登录态失效，跳过该备用源", level="WARNING")
+                        except Exception as bk_dl_ex:
+                            self._log(
+                                task_id,
+                                f"备用源 {bk_src} 补下 #{e_idx:04d} 未成功：{bk_dl_ex}",
+                                level="WARNING",
+                            )
+                    return False
+
+                def _handle_ep_exception(ep: Dict[str, Any], ex: Exception, try_fb: bool = True) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                    """Handle non-LoginExpired episode failure. Returns (was_risk_signal, early_stop_task)."""
+                    nonlocal fail_in_round, risk_in_round
+                    if try_fb and _try_fallback(ep):
+                        return False, None
+                    e_id = str(ep["id"])
+                    e_idx = int(ep["index"])
+                    msg = str(ex)
+                    fail_in_round += 1
+                    if isinstance(ex, RiskSignalError) or is_risk_signal(msg):
+                        risk_in_round += 1
+                        decision = risk_ctrl.record_risk_signal()
+                        cd = decision["cooldown_sec"]
+                        self._log(
+                            task_id,
+                            f"⚠ 风控信号（连续 {decision['streak']} 次，不耗重试次数）：{msg}",
+                            level="WARNING",
+                        )
+                        if decision["should_pause"]:
+                            save_manifest(out_dir, manifest)
+                            done_cnt, total_cnt = count_completed(manifest)
+                            self.db.set_account_health(source, "risk_limited", msg)
+                            self.db.update_task(
+                                task_id,
+                                status="paused",
+                                pause_reason="risk_cooldown",
+                                done_episodes=done_cnt,
+                                total_episodes=total_cnt,
+                                last_error=f"风控冷却封顶（{cd}s）仍失败，已自动暂停：{msg}",
+                            )
+                            self._emit(
+                                "task.paused",
+                                {
+                                    "task_id": task_id,
+                                    "title": clean_book,
+                                    "source": source,
+                                    "done": done_cnt,
+                                    "total": total_cnt,
+                                    "reason": "risk_cooldown",
+                                    "message": msg,
+                                },
+                                task_id=task_id,
+                                severity="warning",
+                            )
+                            return True, self.db.get_task(task_id, include_episodes=True)  # type: ignore
+                        self._log(task_id, f"冷却 {cd}s 后单集试探…", level="WARNING")
+                        if self._sleep_interruptible(cd, stop_event):
+                            save_manifest(out_dir, manifest)
+                            return True, self._handle_stop(task_id, pause_reason_getter)
+                        return True, None
+
+                    risk_ctrl.record_success()
+                    ep["attempts"] = int(ep.get("attempts") or 0) + 1
+                    consecutive_ep_fails[e_id] = consecutive_ep_fails.get(e_id, 0) + 1
+                    self.db.update_task_episode(
+                        task_id,
+                        e_idx,
+                        attempts=ep["attempts"],
+                        last_error=msg,
+                    )
+                    self._log(
+                        task_id,
+                        f"✗ #{e_idx:04d} 第{ep['attempts']}次失败: {msg}",
+                        level="WARNING",
+                    )
+                    return False, None
+
+                pos = 0
+                while pos < len(todo):
+                    params = _reload_live_params()
                     if stop_event and stop_event.is_set():
                         save_manifest(out_dir, manifest)
                         self.db.upsert_task_episodes(task_id, manifest["episodes"])
@@ -401,7 +698,8 @@ class TaskRunner:
                         return self._pause_daily_quota(task_id, task, manifest, params.daily_limit or 0)
 
                     # Batch pause
-                    if ok_in_round > 0 and params.batch_size > 0 and ok_in_round % params.batch_size == 0:
+                    if params.batch_size > 0 and ok_since_pause >= params.batch_size:
+                        ok_since_pause = 0
                         pause_s = jittered_sleep(params.batch_pause_sec, jitter_ratio=0.4)
                         self._log(task_id, f"已连续完成 {ok_in_round} 集，批间歇 {pause_s:.0f}s")
                         if self._sleep_interruptible(pause_s, stop_event):
@@ -409,276 +707,104 @@ class TaskRunner:
                             self.db.upsert_task_episodes(task_id, manifest["episodes"])
                             return self._handle_stop(task_id, pause_reason_getter)
 
-                    ep_id = str(e["id"])
-                    ep_idx = int(e["index"])
-                    self.db.update_task(task_id, current_episode_index=ep_idx)
-                    force_refresh = consecutive_ep_fails.get(ep_id, 0) >= 3
+                    workers = 1 if risk_ctrl.in_cooldown_probe else max(1, min(6, int(params.cdn_workers or 1)))
+                    chunk_size = 1 if workers <= 1 else min(workers, len(todo) - pos)
+                    if workers > 1 and params.max_per_run:
+                        chunk_size = min(chunk_size, max(1, params.max_per_run - done_this_run))
+                    if workers > 1 and params.batch_size > 0:
+                        chunk_size = min(chunk_size, max(1, params.batch_size - ok_since_pause))
 
-                    def _try_one(use_adapter: SourceAdapter, use_track_id: str, is_refresh: bool) -> Tuple[Any, TrackDownloadInfo, float]:
-                        info: TrackDownloadInfo = use_adapter.track_url(use_track_id, force_refresh=is_refresh)
-                        ext = legacy.EXT_BY_TYPE.get(info.media_type, "." + (info.media_type or "bin"))
-                        raw_ep_title = str(e.get("title") or "")
-                        ep_display_title = (
-                            clean_episode_title(raw_ep_title, book_title=clean_book, index=ep_idx)
-                            if auto_clean
-                            else raw_ep_title
-                        )
-                        base_name = render_episode_base(
-                            naming_template,
-                            index=ep_idx,
-                            title=ep_display_title,
-                            album=clean_book,
-                            narrator=narrator_str,
-                            auto_clean=False,
-                        )
-                        dest = str(out_dir / (base_name + ext))
-
-                        self._set_speed_stat(task_id, phase="downloading")
-                        dl_t0 = time.monotonic()
-                        got = self.download_fn(info.url, dest)
-                        dl_dt = max(0.05, time.monotonic() - dl_t0)
-                        inst_bps = float(got) / dl_dt
-                        if got < 1024:
-                            if os.path.exists(dest):
-                                os.remove(dest)
-                            raise RuntimeError(f"文件过小({got}B)")
-                        if info.size and abs(got - info.size) > info.size * 0.02:
-                            if os.path.exists(dest):
-                                os.remove(dest)
-                            stub_hint = "（CDN 残段/2的幂）" if is_power_of_two_stub(got) else ""
-                            raise RuntimeError(f"大小校验失败 got={got} expect={info.size}{stub_hint}")
+                    if chunk_size <= 1:
+                        e = todo[pos]
+                        pos += 1
+                        ep_id = str(e["id"])
+                        ep_idx = int(e["index"])
+                        self.db.update_task(task_id, current_episode_index=ep_idx)
+                        force_refresh = consecutive_ep_fails.get(ep_id, 0) >= 3
                         try:
-                            use_adapter.verify_file(dest, info)
-                        except Exception:
-                            if os.path.exists(dest):
-                                os.remove(dest)
-                            raise
+                            info = adapter.track_url(ep_id, force_refresh=force_refresh)
+                            self._set_speed_stat(task_id, phase="downloading")
+                            tr, _, inst_bps = _download_and_tag_ep(e, adapter, info, params.transcode_kbps)
+                            _mark_episode_done(e, tr, info, source, inst_bps=inst_bps)
+                        except LoginExpired as ex:
+                            return _pause_for_login_expired(ex)
+                        except Exception as ex:
+                            _, early_ret = _handle_ep_exception(e, ex, try_fb=True)
+                            if early_ret is not None:
+                                return early_ret
 
-                        tr = self.transcode_fn(
-                            dest,
-                            source_bit_hint=info.bit,
-                            max_kbps=params.transcode_kbps,
-                            enable_transcode=True,
-                        )
-                        if (
-                            embed_audio_meta
-                            and not getattr(tr, "ffmpeg_missing", False)
-                            and sniff_ext(tr.final_path) is not None
-                        ):
-                            total_ep_cnt = int(manifest.get("total") or 0)
-                            track_tag = f"{ep_idx}/{total_ep_cnt}" if total_ep_cnt > 0 else str(ep_idx)
-                            tagged = embed_audio_metadata(
-                                tr.final_path,
-                                title=ep_display_title or base_name,
-                                album=clean_book,
-                                artist=narrator_str,
-                                album_artist=narrator_str,
-                                track=track_tag,
-                                date=pub_year,
-                                cover_path=cover_file or None,
-                            )
-                            if tagged and os.path.exists(tr.final_path):
-                                tr.file_size = os.path.getsize(tr.final_path)
-                        return tr, info, inst_bps
-
-                    def _mark_episode_done(tr: Any, info: TrackDownloadInfo, used_src: str, inst_bps: float = 0.0, extra_note: str = "") -> None:
-                        nonlocal ffmpeg_warned, ok_in_round, done_this_run
-                        if tr.ffmpeg_missing and not ffmpeg_warned:
-                            ffmpeg_warned = True
-                            self._log(task_id, tr.warning, level="WARNING")
-                            self._emit(
-                                "system.warning",
-                                {"task_id": task_id, "warning": tr.warning},
-                                task_id=task_id,
-                                severity="warning",
-                            )
-                        dur = tr.duration_sec if tr.duration_sec is not None else info.duration_sec
-                        short_warn = bool(params.min_duration_sec and dur is not None and dur < params.min_duration_sec)
-                        e.update(
-                            done=True,
-                            file=os.path.basename(tr.final_path),
-                            size=tr.file_size,
-                            duration=dur,
-                            attempts=int(e.get("attempts") or 0) + 1,
-                        )
-                        consecutive_ep_fails.pop(ep_id, None)
-                        risk_ctrl.record_success()
-                        ok_in_round += 1
-                        done_this_run += 1
-                        prev_snap = self.get_speed_snapshot(task_id) or {}
-                        prev_bps = float(prev_snap.get("bytes_per_sec") or 0)
-                        ema_bps = inst_bps if prev_bps <= 0 else (0.5 * inst_bps + 0.5 * prev_bps)
-                        elapsed_min = max(0.05, (time.monotonic() - run_started_mono) / 60.0)
-                        self._set_speed_stat(
-                            task_id,
-                            bytes_per_sec=int(ema_bps),
-                            ep_per_min=round(done_this_run / elapsed_min, 1),
-                            phase="waiting",
-                        )
-                        self.db.increment_quota(used_src, download_delta=1, usage_date=self._current_usage_date())
-                        self.db.update_task_episode(
-                            task_id,
-                            ep_idx,
-                            done=True,
-                            file_name=e["file"],
-                            file_size=e["size"],
-                            duration_sec=dur,
-                            attempts=e["attempts"],
-                            short_warn=short_warn,
-                            last_error=None,
-                        )
-                        warn_txt = f" ⚠ 短集 {dur:.0f}s" if short_warn else ""
-                        self._log(
-                            task_id,
-                            f"✓ #{ep_idx:04d} {e.get('title', '')[:24]} ({tr.file_size // 1024}KB){extra_note}{warn_txt}",
-                        )
-
-                    try:
-                        tr, info, inst_bps = _try_one(adapter, ep_id, force_refresh)
-                        _mark_episode_done(tr, info, source, inst_bps=inst_bps)
-                    except LoginExpired as ex:
-                        # PRD §5.2/§5.3: abort immediately, DO NOT burn attempts!
                         save_manifest(out_dir, manifest)
                         done_cnt, total_cnt = count_completed(manifest)
-                        self.db.set_account_health(source, "expired", str(ex))
+                        failed_cnt = _count_real_failures(manifest)
                         self.db.update_task(
                             task_id,
-                            status="paused",
-                            pause_reason="auth_expired",
                             done_episodes=done_cnt,
                             total_episodes=total_cnt,
-                            last_error=str(ex),
+                            failed_episodes=failed_cnt,
                         )
-                        self._log(task_id, f"登录态失效，已立即中止（不消耗重试次数）：{ex}", level="ERROR")
-                        self._emit(
-                            "account.expired",
-                            {
-                                "source": source,
-                                "task_id": task_id,
-                                "title": clean_book,
-                                "done": done_cnt,
-                                "total": total_cnt,
-                                "reason": "auth_expired",
-                                "message": str(ex),
-                            },
-                            task_id=task_id,
-                            severity="error",
-                        )
-                        return self.db.get_task(task_id, include_episodes=True)  # type: ignore
-                    except Exception as ex:
-                        # Cross-source automatic per-episode fallback when configured
-                        switched_ok = False
-                        if fallback_specs and self.adapters:
-                            for fs in fallback_specs:
-                                bk_src = str(fs["source"])
-                                bk_alb = str(fs["album_id"])
-                                bk_key = f"{bk_src}:{bk_alb}"
-                                if bk_key in fallback_disabled:
-                                    continue
-                                bk_adapter = self.adapters.get(bk_src)
-                                if not bk_adapter:
-                                    fallback_disabled.add(bk_key)
-                                    continue
-                                if bk_src == "qqvip" and self._daily_quota_reached(bk_src, params.daily_limit or 1300):
-                                    continue
-                                if bk_key not in fallback_indices:
-                                    try:
-                                        _, bk_eps = bk_adapter.episodes(bk_alb)
-                                        fallback_indices[bk_key] = _build_fallback_index(bk_eps) if bk_eps else None
-                                    except Exception as bk_ep_ex:
-                                        self._log(task_id, f"备用源 {bk_src} 读取曲目失败，本轮跳过：{bk_ep_ex}", level="WARNING")
-                                        fallback_indices[bk_key] = None
-                                idx_data = fallback_indices.get(bk_key)
-                                if not idx_data:
-                                    fallback_disabled.add(bk_key)
-                                    continue
-                                bk_track = _match_fallback_track(idx_data, ep_idx, str(e.get("title") or ""))
-                                if not bk_track:
-                                    continue
-                                try:
-                                    bk_tr, bk_info, bk_bps = _try_one(bk_adapter, str(bk_track.id), False)
-                                    _mark_episode_done(bk_tr, bk_info, bk_src, inst_bps=bk_bps, extra_note=f" [备用源:{bk_src}]")
-                                    switched_ok = True
-                                    break
-                                except LoginExpired:
-                                    fallback_disabled.add(bk_key)
-                                    self._log(task_id, f"备用源 {bk_src} 登录态失效，跳过该备用源", level="WARNING")
-                                except Exception as bk_dl_ex:
-                                    self._log(
-                                        task_id,
-                                        f"备用源 {bk_src} 补下 #{ep_idx:04d} 未成功：{bk_dl_ex}",
-                                        level="WARNING",
-                                    )
-                        if switched_ok:
-                            save_manifest(out_dir, manifest)
-                            done_cnt, total_cnt = count_completed(manifest)
-                            failed_cnt = _count_real_failures(manifest)
-                            self.db.update_task(
-                                task_id,
-                                done_episodes=done_cnt,
-                                total_episodes=total_cnt,
-                                failed_episodes=failed_cnt,
-                            )
-                            continue
 
-                        msg = str(ex)
-                        fail_in_round += 1
-                        if isinstance(ex, RiskSignalError) or is_risk_signal(msg):
-                            # PRD §5.3: risk cooldown DOES NOT burn attempts!
-                            risk_in_round += 1
-                            decision = risk_ctrl.record_risk_signal()
-                            cd = decision["cooldown_sec"]
-                            self._log(
-                                task_id,
-                                f"⚠ 风控信号（连续 {decision['streak']} 次，不耗重试次数）：{msg}",
-                                level="WARNING",
-                            )
-                            if decision["should_pause"]:
-                                save_manifest(out_dir, manifest)
-                                done_cnt, total_cnt = count_completed(manifest)
-                                self.db.set_account_health(source, "risk_limited", msg)
-                                self.db.update_task(
-                                    task_id,
-                                    status="paused",
-                                    pause_reason="risk_cooldown",
-                                    done_episodes=done_cnt,
-                                    total_episodes=total_cnt,
-                                    last_error=f"风控冷却封顶（{cd}s）仍失败，已自动暂停：{msg}",
-                                )
-                                self._emit(
-                                    "task.paused",
-                                    {
-                                        "task_id": task_id,
-                                        "title": clean_book,
-                                        "source": source,
-                                        "done": done_cnt,
-                                        "total": total_cnt,
-                                        "reason": "risk_cooldown",
-                                        "message": msg,
-                                    },
-                                    task_id=task_id,
-                                    severity="warning",
-                                )
-                                return self.db.get_task(task_id, include_episodes=True)  # type: ignore
-                            self._log(task_id, f"冷却 {cd}s 后单集试探…", level="WARNING")
-                            if self._sleep_interruptible(cd, stop_event):
-                                save_manifest(out_dir, manifest)
-                                return self._handle_stop(task_id, pause_reason_getter)
-                        else:
-                            risk_ctrl.record_success()
-                            e["attempts"] = int(e.get("attempts") or 0) + 1
-                            consecutive_ep_fails[ep_id] = consecutive_ep_fails.get(ep_id, 0) + 1
-                            self.db.update_task_episode(
-                                task_id,
-                                ep_idx,
-                                attempts=e["attempts"],
-                                last_error=msg,
-                            )
-                            self._log(
-                                task_id,
-                                f"✗ #{ep_idx:04d} 第{e['attempts']}次失败: {msg}",
-                                level="WARNING",
-                            )
+                        sl = jittered_sleep(params.sleep_sec, jitter_ratio=params.jitter_ratio)
+                        if self._sleep_interruptible(sl, stop_event):
+                            save_manifest(out_dir, manifest)
+                            return self._handle_stop(task_id, pause_reason_getter)
+                        continue
+
+                    # Two-phase concurrent execution: serial URL resolve -> parallel CDN download+transcode+tag
+                    chunk = todo[pos : pos + chunk_size]
+                    pos += len(chunk)
+                    prepared: List[Tuple[Dict[str, Any], TrackDownloadInfo]] = []
+                    for ci, e in enumerate(chunk):
+                        if stop_event and stop_event.is_set():
+                            break
+                        ep_id = str(e["id"])
+                        ep_idx = int(e["index"])
+                        self.db.update_task(task_id, current_episode_index=ep_idx)
+                        force_refresh = consecutive_ep_fails.get(ep_id, 0) >= 3
+                        try:
+                            info = adapter.track_url(ep_id, force_refresh=force_refresh)
+                            prepared.append((e, info))
+                        except LoginExpired as ex:
+                            return _pause_for_login_expired(ex)
+                        except Exception as ex:
+                            was_risk, early_ret = _handle_ep_exception(e, ex, try_fb=True)
+                            if early_ret is not None:
+                                return early_ret
+                            if was_risk:
+                                break
+                        if ci < len(chunk) - 1 and params.sleep_sec > 0:
+                            sl = jittered_sleep(params.sleep_sec, jitter_ratio=params.jitter_ratio)
+                            if self._sleep_interruptible(sl, stop_event):
+                                break
+
+                    if prepared:
+                        self._set_speed_stat(task_id, phase="downloading")
+                        batch_t0 = time.monotonic()
+                        kbps_snap = params.transcode_kbps
+                        with ThreadPoolExecutor(max_workers=workers) as pool:
+                            futs = [
+                                (e, info, pool.submit(_download_and_tag_ep, e, adapter, info, kbps_snap))
+                                for e, info in prepared
+                            ]
+                            batch_results: List[Tuple[Dict[str, Any], TrackDownloadInfo, Optional[Tuple[Any, int, float]], Optional[Exception]]] = []
+                            total_got_bytes = 0
+                            for e, info, fut in futs:
+                                try:
+                                    res_tr, got_b, ep_bps = fut.result()
+                                    total_got_bytes += got_b
+                                    batch_results.append((e, info, (res_tr, got_b, ep_bps), None))
+                                except Exception as ex:
+                                    batch_results.append((e, info, None, ex))
+
+                        batch_dt = max(0.05, time.monotonic() - batch_t0)
+                        agg_bps = (float(total_got_bytes) / batch_dt) if total_got_bytes > 0 else 0.0
+                        for e, info, res_tuple, err in batch_results:
+                            if err is not None:
+                                _, early_ret = _handle_ep_exception(e, err, try_fb=True)
+                                if early_ret is not None:
+                                    return early_ret
+                            elif res_tuple is not None:
+                                res_tr, _, ep_bps = res_tuple
+                                _mark_episode_done(e, res_tr, info, source, inst_bps=max(ep_bps, agg_bps))
 
                     save_manifest(out_dir, manifest)
                     done_cnt, total_cnt = count_completed(manifest)
@@ -689,7 +815,8 @@ class TaskRunner:
                         total_episodes=total_cnt,
                         failed_episodes=failed_cnt,
                     )
-
+                    if stop_event and stop_event.is_set():
+                        return self._handle_stop(task_id, pause_reason_getter)
                     sl = jittered_sleep(params.sleep_sec, jitter_ratio=params.jitter_ratio)
                     if self._sleep_interruptible(sl, stop_event):
                         save_manifest(out_dir, manifest)

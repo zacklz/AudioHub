@@ -22,6 +22,7 @@ class RateLimitParams:
     max_per_run_pause_min: int = 10
     min_duration_sec: int = 180
     transcode_kbps: int = 320
+    cdn_workers: int = 1
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -34,8 +35,46 @@ def default_rate_limit(
     overrides: Optional[Dict[str, Any]] = None,
     qq_daily_limit: int = 1300,
 ) -> RateLimitParams:
-    """Resolve PRD §5.3 default rate-limit parameters with distinct conservative vs standard tiers."""
-    if source == "xima":
+    """Resolve PRD §5.3 default rate-limit parameters with distinct conservative, standard, and fast tiers."""
+    if profile == "fast":
+        if source == "xima":
+            p = RateLimitParams(
+                sleep_sec=0.6,
+                batch_size=60,
+                batch_pause_sec=12.0,
+                max_per_run=500,
+                max_per_run_pause_min=2,
+                cdn_workers=3,
+            )
+        elif source == "qqvip":
+            p = RateLimitParams(
+                sleep_sec=0.2,
+                batch_size=100,
+                batch_pause_sec=5.0,
+                max_per_run=min(1300, int(qq_daily_limit)),
+                daily_limit=int(qq_daily_limit),
+                max_per_run_pause_min=2,
+                cdn_workers=4,
+            )
+        elif source == "kw":
+            p = RateLimitParams(
+                sleep_sec=0.2,
+                batch_size=100,
+                batch_pause_sec=5.0,
+                max_per_run=1000,
+                max_per_run_pause_min=2,
+                cdn_workers=4,
+            )
+        else:
+            p = RateLimitParams(
+                sleep_sec=0.3,
+                batch_size=60,
+                batch_pause_sec=5.0,
+                max_per_run=500,
+                max_per_run_pause_min=2,
+                cdn_workers=3,
+            )
+    elif source == "xima":
         if total_episodes > 200:
             if profile == "standard":
                 p = RateLimitParams(
@@ -74,12 +113,13 @@ def default_rate_limit(
     elif source == "qqvip":
         if profile == "standard":
             p = RateLimitParams(
-                sleep_sec=2.5,
-                batch_size=30,
-                batch_pause_sec=90.0,
+                sleep_sec=0.8,
+                batch_size=40,
+                batch_pause_sec=15.0,
                 max_per_run=min(1300, int(qq_daily_limit)),
                 daily_limit=int(qq_daily_limit),
-                max_per_run_pause_min=5,
+                max_per_run_pause_min=3,
+                cdn_workers=3,
             )
         else:
             p = RateLimitParams(
@@ -128,6 +168,7 @@ def default_rate_limit(
             "daily_limit",
             "min_duration_sec",
             "transcode_kbps",
+            "cdn_workers",
         ):
             if k in overrides and overrides[k] is not None:
                 setattr(p, k, overrides[k])
@@ -135,6 +176,7 @@ def default_rate_limit(
         for k in ("min_duration_sec", "transcode_kbps", "max_rounds", "max_attempts"):
             if k in overrides and overrides[k] is not None:
                 setattr(p, k, overrides[k])
+    p.cdn_workers = max(1, min(6, int(getattr(p, "cdn_workers", 1) or 1)))
     return p
 
 

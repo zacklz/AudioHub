@@ -1,6 +1,6 @@
 services:
-  AudioHub_main:
-    container_name: AudioHub_main
+  audiohub:
+    container_name: AudioHub
     image: ghcr.io/zacklz/audiohub:latest
     ports:
       - "8120:8120"
@@ -13,9 +13,6 @@ services:
       - PUID=1000
       - PGID=10
       - UMASK=022
-      - AUDIOHUB_CONFIG_DIR=/app/config
-      - AUDIOHUB_DATA_DIR=/app/data
-      - AUDIOHUB_MEDIA_ROOT=/media
     networks:
       - AudioHub
     restart: unless-stopped

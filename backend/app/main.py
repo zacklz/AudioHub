@@ -14,7 +14,7 @@ from app.adapters.base import SourceAdapter
 from app.adapters.kw import KuwoAdapter
 from app.adapters.qqvip import QqvipAdapter
 from app.adapters.xima import XimalayaAdapter
-from app.api import agent, auth, dashboard, events, search, settings, sources, staging, tasks
+from app.api import agent, auth, dashboard, events, search, settings, sources, staging, system, tasks
 from app.config import AppConfig
 from app.db.repo import Database
 from app.engine.path_guard import PathGuard
@@ -163,6 +163,7 @@ def create_app(container: Optional[AppContainer] = None) -> FastAPI:
     app.include_router(staging.downloads_router)
     app.include_router(events.router)
     app.include_router(settings.router)
+    app.include_router(system.router)
 
     @app.get("/api/health", tags=["system"])
     def health() -> Dict[str, Any]:

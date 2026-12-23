@@ -137,7 +137,7 @@ class QuickOrderRequest(BaseModel):
     title: str = ""
     narrator: str = ""
     skip: List[int] = Field(default_factory=list)
-    profile: Optional[str] = Field(default=None, pattern="^(conservative|standard|custom)$")
+    profile: Optional[str] = Field(default=None, pattern="^(conservative|standard|fast|custom)$")
     custom_params: Optional[Dict[str, Any]] = None
     dry_run: bool = True
     run_probe: bool = True
@@ -281,7 +281,7 @@ def agent_quick_order(body: QuickOrderRequest, request: Request) -> Dict[str, An
     out_dir = container.path_guard.assert_writable(container.path_guard.staging_root / folder, zone="staging")
     qq_daily = int(settings.get("qq_daily_limit") or 1300)
     use_profile = body.profile or str(settings.get("default_risk_profile") or "conservative")
-    if use_profile not in ("conservative", "standard", "custom"):
+    if use_profile not in ("conservative", "standard", "fast", "custom"):
         use_profile = "conservative"
     rate_params = default_rate_limit(
         body.source,

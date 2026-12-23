@@ -53,6 +53,8 @@ class XimalayaAdapter(SourceAdapter):
             self.device_info = json.load(f)
         self._qr_lock = threading.Lock()
         self._qr_sessions: Dict[str, Dict[str, Any]] = {}
+        self._free_lock = threading.Lock()
+        self._free_cache: Dict[str, Tuple[float, TrackDownloadInfo]] = {}
 
     def _get_cookie(self) -> str:
         return str((self.config.get_secrets().get("ximalaya") or {}).get("cookie") or "").strip()
@@ -290,22 +292,8 @@ class XimalayaAdapter(SourceAdapter):
             h,
         )
 
-    def _fetch_revision_play_track(self, track_id: str) -> Optional[TrackDownloadInfo]:
-        try:
-            body = legacy.http_get_json(
-                f"https://www.ximalaya.com/revision/play/tracks?trackIds={track_id}",
-                self._anon_headers(referer=f"https://www.ximalaya.com/sound/{track_id}"),
-            )
-        except Exception:
-            return None
-        if body.get("ret") not in (0, 200):
-            return None
-        tracks = (body.get("data") or {}).get("tracksForAudioPlay") or []
-        if not tracks:
-            return None
-        tr = tracks[0]
-        if str(tr.get("trackId") or "") != str(track_id):
-            return None
+    @staticmethod
+    def _parse_revision_play_item(tr: Dict[str, Any]) -> Optional[TrackDownloadInfo]:
         if tr.get("isPaid") or tr.get("albumIsSample") or not tr.get("canPlay"):
             return None
         src = str(tr.get("src") or "").strip()
@@ -322,7 +310,73 @@ class XimalayaAdapter(SourceAdapter):
             duration_sec=float(dur) if dur not in (None, "") else None,
         )
 
+    def plan_free(self, track_ids: List[str]) -> int:
+        """Prefetch playable URLs for free Ximalaya tracks in batches of 30 via anonymous revision/play/tracks."""
+        now = self._clock()
+        seen = set()
+        todo: List[str] = []
+        with self._free_lock:
+            for tid in track_ids:
+                sid = str(tid)
+                if not sid or sid in seen:
+                    continue
+                seen.add(sid)
+                cached = self._free_cache.get(sid)
+                if cached and (now - cached[0]) < 1800:
+                    continue
+                todo.append(sid)
+        loaded = 0
+        for i in range(0, len(todo), 30):
+            batch = todo[i : i + 30]
+            try:
+                body = legacy.http_get_json(
+                    f"https://www.ximalaya.com/revision/play/tracks?trackIds={','.join(batch)}",
+                    self._anon_headers(),
+                )
+            except Exception:
+                continue
+            if body.get("ret") not in (0, 200):
+                continue
+            tracks = (body.get("data") or {}).get("tracksForAudioPlay") or []
+            ts = self._clock()
+            with self._free_lock:
+                for tr in tracks:
+                    sid = str(tr.get("trackId") or "")
+                    if not sid:
+                        continue
+                    info = self._parse_revision_play_item(tr)
+                    if info is not None:
+                        self._free_cache[sid] = (ts, info)
+                        loaded += 1
+        return loaded
+
+    def _fetch_revision_play_track(self, track_id: str) -> Optional[TrackDownloadInfo]:
+        try:
+            body = legacy.http_get_json(
+                f"https://www.ximalaya.com/revision/play/tracks?trackIds={track_id}",
+                self._anon_headers(referer=f"https://www.ximalaya.com/sound/{track_id}"),
+            )
+        except Exception:
+            return None
+        if body.get("ret") not in (0, 200):
+            return None
+        tracks = (body.get("data") or {}).get("tracksForAudioPlay") or []
+        if not tracks:
+            return None
+        tr = tracks[0]
+        if str(tr.get("trackId") or "") != str(track_id):
+            return None
+        return self._parse_revision_play_item(tr)
+
     def track_url(self, track_id: str, force_refresh: bool = False) -> TrackDownloadInfo:
+        tid = str(track_id)
+        with self._free_lock:
+            if force_refresh:
+                self._free_cache.pop(tid, None)
+            else:
+                cached = self._free_cache.get(tid)
+                if cached and (self._clock() - cached[0]) < 1800:
+                    return cached[1]
         has_cookie = bool(self._get_cookie())
         body = self._fetch_base_info(track_id, use_auth=has_cookie, mobile_ua=not has_cookie)
         ret = body.get("ret")

@@ -292,6 +292,53 @@ def test_xima_revision_play_fallback_and_qqvip_ensure_catalog(tmp_env, monkeypat
     assert calls["album"] == 1
 
 
+def test_system_about_and_check_update_endpoints(tmp_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import AppContainer, create_app
+
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "api_key": "about_test_key_123456"}})
+    monkeypatch.setenv("AUDIOHUB_COMMIT", "abc1234567")
+
+    c = AppContainer(
+        config=cfg,
+        adapters={"xima": DummySource("xima", 1), "qqvip": DummySource("qqvip", 1), "kw": DummySource("kw", 1)},
+        enable_cron=False,
+    )
+    app = create_app(container=c)
+    hdrs = {"Authorization": "Bearer about_test_key_123456"}
+
+    def fake_gh(url, timeout=8):
+        if url.endswith("/releases/latest"):
+            return {"tag_name": "v0.4.0", "name": "v0.4.0", "body": "新增功能", "html_url": "https://github.com/zacklz/AudioHub/releases/tag/v0.4.0"}
+        return {"sha": "def567890", "commit": {"message": "feat: update", "committer": {"date": "2026-12-23T07:00:00Z"}}}
+
+    monkeypatch.setattr("app.api.system._fetch_github_json", fake_gh)
+
+    with TestClient(app) as client:
+        r_about = client.get("/api/system/about", headers=hdrs)
+        assert r_about.status_code == 200
+        j_about = r_about.json()
+        assert j_about["version"] == "0.3.0"
+        assert j_about["commit"] == "abc1234"
+        assert j_about["hot_update_supported"] is False
+        assert "github.com/zacklz/AudioHub" in j_about["repo_url"]
+
+        r_upd = client.get("/api/system/check-update", headers=hdrs)
+        assert r_upd.status_code == 200
+        j_upd = r_upd.json()
+        assert j_upd["latest_version"] == "0.4.0"
+        assert j_upd["has_release_update"] is True
+        assert j_upd["has_commit_update"] is True
+        assert j_upd["update_available"] is True
+
+        # Network error fallback returns check_error cleanly without HTTP 500
+        monkeypatch.setattr("app.api.system._fetch_github_json", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("timeout")))
+        r_err = client.get("/api/system/check-update", headers=hdrs)
+        assert r_err.status_code == 200
+        assert r_err.json()["check_error"]
+
+
 def test_qqvip_probe_ignores_alert50_when_msgid0(tmp_env):
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"qqvip": {"musicid": "123456", "musickey": "valid_key_123456", "loginType": "1"}})
@@ -1137,3 +1184,150 @@ def test_resume_while_running_does_not_clobber_status_and_clean_notifications(tm
     finally:
         release.set()
         container.scheduler.shutdown(wait_timeout=2.0)
+
+
+def test_fast_profile_defaults_and_qqvip_standard():
+    from app.engine.risk import default_rate_limit
+
+    p_qq_fast = default_rate_limit("qqvip", 3000, profile="fast")
+    assert p_qq_fast.sleep_sec == 0.2
+    assert p_qq_fast.cdn_workers == 4
+    assert p_qq_fast.batch_size == 100
+    assert p_qq_fast.daily_limit == 1300
+
+    p_xima_fast = default_rate_limit("xima", 1800, profile="fast")
+    assert p_xima_fast.sleep_sec == 0.6
+    assert p_xima_fast.cdn_workers == 3
+    assert p_xima_fast.max_per_run == 500
+
+    p_qq_std = default_rate_limit("qqvip", 3000, profile="standard")
+    assert p_qq_std.cdn_workers == 3
+    assert p_qq_std.sleep_sec == 0.8
+
+    p_custom = default_rate_limit("kw", 500, profile="custom", overrides={"cdn_workers": 99})
+    assert p_custom.cdn_workers == 6
+
+
+def test_xima_plan_free_batch_cache_and_force_refresh(tmp_env, monkeypatch):
+    from app.adapters import xima as xima_mod
+    from app.adapters.xima import XimalayaAdapter
+
+    cfg, _, _, _ = tmp_env
+    adapter = XimalayaAdapter(cfg)
+    calls: List[str] = []
+
+    def fake_get_json(url: str, headers=None):
+        calls.append(url)
+        return {
+            "ret": 200,
+            "data": {
+                "tracksForAudioPlay": [
+                    {"trackId": 101, "isPaid": False, "albumIsSample": False, "canPlay": True, "src": "//cdn/101.m4a", "duration": 300},
+                    {"trackId": 102, "isPaid": False, "albumIsSample": False, "canPlay": True, "src": "https://cdn/102.mp3", "duration": 320},
+                ]
+            },
+        }
+
+    monkeypatch.setattr(xima_mod.legacy, "http_get_json", fake_get_json)
+    base_calls: List[str] = []
+    monkeypatch.setattr(
+        adapter,
+        "_fetch_base_info",
+        lambda tid, use_auth=False, mobile_ua=False: (
+            base_calls.append(tid),
+            {"ret": 0, "data": {"trackInfo": {"playUrlList": []}}},
+        )[1],
+    )
+
+    loaded = adapter.plan_free(["101", "102", "101"])
+    assert loaded == 2
+    assert len(calls) == 1
+    assert "trackIds=101,102" in calls[0]
+
+    info1 = adapter.track_url("101")
+    info2 = adapter.track_url("102")
+    assert info1.url == "https://cdn/101.m4a"
+    assert info2.media_type == "mp3"
+    assert base_calls == []
+
+    # force_refresh invalidates cached track and hits _fetch_base_info
+    with pytest.raises(RuntimeError):
+        adapter.track_url("101", force_refresh=True)
+    assert base_calls == ["101"]
+
+
+def test_runner_concurrent_cdn_batch_and_patch_speed_api(tmp_env):
+    import threading
+
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
+
+    lock = threading.Lock()
+    state = {"active": 0, "max_active": 0}
+    barrier = threading.Barrier(3, timeout=3.0)
+
+    def parallel_dl(url: str, dest: str) -> int:
+        with lock:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        try:
+            barrier.wait()
+        except Exception:
+            pass
+        Path(dest).write_bytes(b"mp3" * 2048)
+        with lock:
+            state["active"] -= 1
+        return 6144
+
+    runner = TaskRunner(
+        db=db,
+        path_guard=pg,
+        config=cfg,
+        download_fn=parallel_dl,
+        transcode_fn=lambda src, **kw: TranscodeResult(final_path=src, file_size=6144, duration_sec=600.0, transcoded=False),
+        sleep_fn=lambda s: None,
+    )
+    adapter = DummySource("qqvip", count=6)
+    task = db.create_task(
+        task_type="download",
+        source="qqvip",
+        album_id="Q_FAST",
+        title="并发测试书",
+        narrator="演播",
+        output_dir=str(pg.staging_root / "并发测试书"),
+        profile="fast",
+        params={"sleep_sec": 0.0, "batch_size": 30, "batch_pause_sec": 0.0, "max_per_run": 100, "cdn_workers": 3},
+    )
+    res = runner.run(task["id"], adapter)
+    assert res["status"] == "done"
+    assert res["done_episodes"] == 6
+    assert state["max_active"] >= 2
+
+    # PATCH /api/tasks/{id}/speed endpoint
+    container = AppContainer(
+        config=cfg,
+        adapters={"kw": DummySource("kw", count=1), "xima": DummySource("xima", count=1), "qqvip": DummySource("qqvip", count=1)},
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+    t_slow = db.create_task(
+        task_type="download",
+        source="qqvip",
+        album_id="Q_SPEED",
+        title="在线提速测试",
+        narrator="演播",
+        output_dir=str(pg.staging_root / "在线提速测试"),
+        profile="conservative",
+        params={"sleep_sec": 4.0, "cdn_workers": 1, "skip": [1, 2], "raw_title": "原始标题"},
+        status="paused",
+    )
+    with TestClient(create_app(container)) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        resp = client.patch(f"/api/tasks/{t_slow['id']}/speed", json={"profile": "fast"})
+        assert resp.status_code == 200
+        updated = resp.json()["task"]
+        assert updated["profile"] == "fast"
+        assert updated["params"]["cdn_workers"] == 4
+        assert updated["params"]["sleep_sec"] == 0.2
+        assert updated["params"]["skip"] == [1, 2]
+        assert updated["params"]["raw_title"] == "原始标题"

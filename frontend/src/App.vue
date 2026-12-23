@@ -28,7 +28,7 @@
         <button class="nav-link" style="width:100%;border:0;background:none;cursor:pointer;text-align:left" @click="toggleTheme">
           {{ theme === 'dark' ? '切换白天模式' : '切换黑夜模式' }}
         </button>
-        <a href="/docs" target="_blank" class="nav-link">OpenAPI 文档</a>
+        <router-link to="/about" class="nav-link">关于</router-link>
         <button class="nav-link" style="width:100%;border:0;background:none;cursor:pointer;text-align:left" @click="doLogout">
           退出登录
         </button>
@@ -53,6 +53,7 @@
           <router-link to="/downloads" class="small" style="color:#d0d5dd">已下载</router-link>
           <router-link to="/events" class="small" style="color:#d0d5dd">日志</router-link>
           <router-link to="/settings" class="small" style="color:#d0d5dd">设置</router-link>
+          <router-link to="/about" class="small" style="color:#d0d5dd">关于</router-link>
         </div>
       </header>
 

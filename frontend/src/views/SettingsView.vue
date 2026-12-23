@@ -44,8 +44,9 @@
         <div class="field">
           <label>默认防风控限速档</label>
           <select v-model="settings.default_risk_profile" class="select">
-            <option value="conservative">保守（推荐）</option>
-            <option value="standard">标准（小批量加速）</option>
+            <option value="conservative">稳健（喜马VIP长篇推荐）</option>
+            <option value="standard">标准（均衡加速）</option>
+            <option value="fast">极速（多路并发，适合非VIP/免费书）</option>
           </select>
         </div>
         <div class="field">
@@ -235,7 +236,8 @@
       <div class="card-title">
         <span>Agent API 接入（供 ZCode / ClaudeCode / 脚本操控）</span>
         <div class="btn-row">
-          <a href="/docs" target="_blank" class="btn btn-sm">OpenAPI 文档</a>
+          <a href="/docs" target="_blank" rel="noopener" class="btn btn-sm">OpenAPI 文档</a>
+          <a href="/openapi.json" target="_blank" rel="noopener" class="btn btn-sm">OpenAPI JSON</a>
           <button class="btn btn-sm btn-danger-outline" :disabled="rotatingKey" @click="rotateApiKey">
             {{ rotatingKey ? '轮换中…' : '重新生成 API Key' }}
           </button>

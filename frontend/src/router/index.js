@@ -10,6 +10,7 @@ import AccountsView from '../views/AccountsView.vue'
 import StagingView from '../views/StagingView.vue'
 import EventsView from '../views/EventsView.vue'
 import SettingsView from '../views/SettingsView.vue'
+import AboutView from '../views/AboutView.vue'
 
 const routes = [
   { path: '/login', name: 'login', component: LoginView, meta: { public: true, title: '登录' } },
@@ -22,6 +23,7 @@ const routes = [
   { path: '/downloads', name: 'downloads', component: StagingView, meta: { title: '已下载' } },
   { path: '/events', name: 'events', component: EventsView, meta: { title: '事件日志' } },
   { path: '/settings', name: 'settings', component: SettingsView, meta: { title: '系统设置' } },
+  { path: '/about', name: 'about', component: AboutView, meta: { title: '关于' } },
 ]
 
 const router = createRouter({

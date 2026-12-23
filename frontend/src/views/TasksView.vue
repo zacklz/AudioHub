@@ -227,6 +227,32 @@
       :style="{ top: menuState.top + 'px', left: menuState.left + 'px' }"
       @click.stop
     >
+      <template v-if="menuState.task.status !== 'done' && menuState.task.status !== 'cancelled'">
+        <button
+          v-if="menuState.task.profile !== 'fast'"
+          type="button"
+          class="action-menu-item"
+          @click="changeTaskSpeed(menuState.task, 'fast')"
+        >
+          切到极速模式
+        </button>
+        <button
+          v-if="menuState.task.profile !== 'standard'"
+          type="button"
+          class="action-menu-item"
+          @click="changeTaskSpeed(menuState.task, 'standard')"
+        >
+          切到标准模式
+        </button>
+        <button
+          v-if="menuState.task.profile !== 'conservative'"
+          type="button"
+          class="action-menu-item"
+          @click="changeTaskSpeed(menuState.task, 'conservative')"
+        >
+          切到稳健模式
+        </button>
+      </template>
       <button
         v-if="menuState.task.status !== 'done' && menuState.task.status !== 'cancelled'"
         type="button"
@@ -393,7 +419,7 @@ function formatSpeed(bps) {
 }
 
 function speedProfileLabel(p) {
-  return ({ conservative: '稳健模式', standard: '标准模式', custom: '自定义' })[p] || (p || '-')
+  return ({ fast: '极速模式', conservative: '稳健模式', standard: '标准模式', custom: '自定义' })[p] || (p || '-')
 }
 
 function pauseReasonLabel(r) {
@@ -457,6 +483,17 @@ async function action(id, act) {
   try {
     await api.post(`/api/tasks/${id}/${act}`)
     showToast(act === 'pause' ? '已请求暂停' : '已开始下载', 'ok')
+    load()
+  } catch (e) {
+    showToast(e.message, 'err')
+  }
+}
+
+async function changeTaskSpeed(t, nextProfile) {
+  closeMenu()
+  try {
+    await api.patch(`/api/tasks/${t.id}/speed`, { profile: nextProfile })
+    showToast(`已切换为${speedProfileLabel(nextProfile)}（下一批自动生效）`, 'ok')
     load()
   } catch (e) {
     showToast(e.message, 'err')

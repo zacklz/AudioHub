@@ -25,7 +25,7 @@ class CreateTaskRequest(BaseModel):
     album_id: str
     title: str = ""
     narrator: str = ""
-    profile: Optional[str] = Field(default=None, pattern="^(conservative|standard|custom)$")
+    profile: Optional[str] = Field(default=None, pattern="^(conservative|standard|fast|custom)$")
     skip: List[int] = Field(default_factory=list)
     sample_indices: Optional[List[int]] = None
     sample_count: int = 3
@@ -43,6 +43,11 @@ class BatchTaskRequest(BaseModel):
     action: str = Field(..., pattern="^(pause|resume|cancel|delete)$")
     task_ids: List[str] = Field(..., min_length=1)
     delete_files: bool = False
+
+
+class UpdateTaskSpeedRequest(BaseModel):
+    profile: str = Field(..., pattern="^(conservative|standard|fast|custom)$")
+    custom_params: Optional[Dict[str, Any]] = None
 
 
 @router.post("")
@@ -340,3 +345,37 @@ def retry_task(
     container.db.update_task(task_id, status="created", pause_reason=None, next_resume_at=None, last_error=None)
     container.scheduler.enqueue(task_id)
     return {"ok": True, "reset_episodes": reset_count, "task": container.db.get_task(task_id)}
+
+
+@router.patch("/{task_id}/speed")
+def update_task_speed(
+    task_id: str,
+    body: UpdateTaskSpeedRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    container = get_container(request)
+    task = container.db.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task["status"] in ("done", "cancelled"):
+        raise HTTPException(status_code=400, detail=f"当前状态 {task['status']} 不支持修改限速档")
+    settings = container.config.get_settings()
+    qq_daily = int(settings.get("qq_daily_limit") or 1300)
+    total_ep = int(task.get("total_episodes") or 0)
+    cur_params = dict(task.get("params") or {})
+    new_rate = default_rate_limit(
+        task["source"],
+        total_episodes=total_ep,
+        profile=body.profile,
+        overrides=body.custom_params,
+        qq_daily_limit=qq_daily,
+    ).to_dict()
+    for keep_k in ("skip", "raw_title", "fallback_sources", "trial_task_id", "min_duration_sec", "transcode_kbps"):
+        if keep_k in cur_params:
+            new_rate[keep_k] = cur_params[keep_k]
+    container.db.update_task(task_id, profile=body.profile, params=new_rate)
+    container.db.add_task_log(
+        task_id,
+        f"限速档已切换为：{body.profile}（间隔 {new_rate['sleep_sec']}s / 并发 {new_rate.get('cdn_workers', 1)}）",
+    )
+    return {"ok": True, "task": container.db.get_task(task_id)}

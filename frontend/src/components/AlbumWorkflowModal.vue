@@ -86,11 +86,13 @@
           <div class="form-grid" style="align-items:end">
             <div class="field">
               <label>下载速度</label>
-              <select v-model="profile" class="select">
-                <option value="conservative">稳健模式（长篇推荐）</option>
-                <option value="standard">标准模式（更快）</option>
+              <select v-model="profile" class="select" @change="profileTouched = true">
+                <option value="fast">极速模式（QQ/酷我/免费书推荐 · 多路并发）</option>
+                <option value="standard">标准模式（均衡）</option>
+                <option value="conservative">稳健模式（喜马VIP长篇防风控）</option>
                 <option value="custom">自定义参数</option>
               </select>
+              <div class="small muted" style="margin-top:4px">{{ speedModeHint }}</div>
             </div>
             <div class="field">
               <label>预计下载</label>
@@ -346,7 +348,22 @@ const skipSet = reactive(new Set())
 const formTitle = ref(cleanCoreTitle(props.album.title || ''))
 const formNarrator = ref(props.album.narrator || '')
 const autoCleanNames = ref(true)
-const profile = ref('conservative')
+const profileTouched = ref(false)
+const settingsDefaultProfile = ref('conservative')
+const profile = ref(props.album.source === 'qqvip' || props.album.source === 'kw' ? 'fast' : 'conservative')
+const isAllFreeXima = computed(
+  () => activeAlbum.value.source === 'xima' && episodes.value.length > 0 && episodes.value.every((e) => !e.is_paid)
+)
+const speedModeHint = computed(() => {
+  if (profile.value === 'fast') {
+    if (isAllFreeXima.value) return '全免费专辑将批量匿名取链 + 3路并发下载，不易触发风控'
+    if (activeAlbum.value.source === 'xima') return 'VIP专辑使用极速可能提高风控冷却概率，可随时降档'
+    return '3~4路并发下载，大幅缩短整本耗时'
+  }
+  if (profile.value === 'standard') return activeAlbum.value.source === 'qqvip' ? '3路并发，兼顾稳定与速度' : '适中间隔顺序下载'
+  if (profile.value === 'conservative') return '低频顺序下载，适合喜马VIP长篇防风控'
+  return '可在高级设置自定义间隔与单轮集数'
+})
 const folderTemplate = ref('{title} - {narrator}')
 const custom = reactive({
   sleep_sec: props.album.source === 'xima' ? 8 : (props.album.source === 'qqvip' ? 4 : 1),
@@ -454,6 +471,8 @@ function switchPrimarySource(cand) {
   probeResult.value = null
   trialTask.value = null
   trialError.value = ''
+  profileTouched.value = false
+  profile.value = (cand.source === 'qqvip' || cand.source === 'kw') ? 'fast' : settingsDefaultProfile.value
   skipSet.clear()
   selectedBackupKeys.clear()
   loadDetail()
@@ -570,6 +589,11 @@ async function loadEpisodes() {
     const res = await api.get(`/api/albums/${src}/${encodeURIComponent(id)}/episodes`)
     episodes.value = res.episodes || []
     if (!formTitle.value && res.title) formTitle.value = res.title
+    if (!profileTouched.value) {
+      if (src === 'qqvip' || src === 'kw' || (src === 'xima' && episodes.value.length > 0 && episodes.value.every((e) => !e.is_paid))) {
+        profile.value = 'fast'
+      }
+    }
   } catch (e) {
     epError.value = e.message || '拉取曲目失败'
   } finally {
@@ -657,8 +681,11 @@ async function loadDefaults() {
       if (!autoCleanNames.value && props.album.title) {
         formTitle.value = props.album.title
       }
-      if (s.default_risk_profile === 'conservative' || s.default_risk_profile === 'standard') {
-        profile.value = s.default_risk_profile
+      if (s.default_risk_profile === 'conservative' || s.default_risk_profile === 'standard' || s.default_risk_profile === 'fast') {
+        settingsDefaultProfile.value = s.default_risk_profile
+        if (!profileTouched.value && activeAlbum.value.source !== 'qqvip' && activeAlbum.value.source !== 'kw' && !isAllFreeXima.value) {
+          profile.value = s.default_risk_profile
+        }
       }
       if (s.folder_template) folderTemplate.value = s.folder_template
     }

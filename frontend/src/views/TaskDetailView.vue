@@ -29,9 +29,27 @@
     <div v-if="task" class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
         <strong>总进度：{{ task.done_episodes }} / {{ task.total_episodes }} 集</strong>
-        <span class="small muted">
-          失败/未完成 {{ task.failed_episodes }} 集 · 限速档 {{ task.profile }} · 集间隔 {{ task.params?.sleep_sec ?? '-' }}s
-        </span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="small muted">
+            失败/未完成 {{ task.failed_episodes }} 集 · 限速档 {{ speedLabel(task.profile) }} · 集间隔 {{ task.params?.sleep_sec ?? '-' }}s · 并发 {{ task.params?.cdn_workers ?? 1 }}
+          </span>
+          <div v-if="task.status !== 'done' && task.status !== 'cancelled'" class="btn-row">
+            <button
+              v-for="opt in [
+                { key: 'fast', label: '极速' },
+                { key: 'standard', label: '标准' },
+                { key: 'conservative', label: '稳健' },
+              ]"
+              :key="opt.key"
+              class="btn btn-sm"
+              :class="task.profile === opt.key ? 'btn-primary' : ''"
+              :disabled="switchingSpeed"
+              @click="changeSpeed(opt.key)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
       </div>
       <div class="progress-track">
         <div class="progress-fill" :class="task.status === 'done' ? 'ok' : ''" :style="{ width: progressPct + '%' }" />
@@ -107,7 +125,12 @@ const taskId = computed(() => String(route.params.id))
 const task = ref(null)
 const logs = ref([])
 const epFilter = ref('all')
+const switchingSpeed = ref(false)
 let timer = null
+
+function speedLabel(p) {
+  return ({ fast: '极速模式', standard: '标准模式', conservative: '稳健模式', custom: '自定义' })[p] || (p || '-')
+}
 
 const episodes = computed(() => task.value?.episodes || [])
 const isRunning = computed(() => ['running', 'reconciling', 'probing'].includes(task.value?.status))
@@ -149,6 +172,21 @@ async function doAction(act) {
     await loadLogs()
   } catch (e) {
     showToast(e.message, 'err')
+  }
+}
+
+async function changeSpeed(nextProfile) {
+  if (!task.value || task.value.profile === nextProfile) return
+  switchingSpeed.value = true
+  try {
+    await api.patch(`/api/tasks/${taskId.value}/speed`, { profile: nextProfile })
+    showToast(`已切换为${speedLabel(nextProfile)}（下一批立即生效）`, 'ok')
+    await loadTask()
+    await loadLogs()
+  } catch (e) {
+    showToast(e.message, 'err')
+  } finally {
+    switchingSpeed.value = false
   }
 }
 
