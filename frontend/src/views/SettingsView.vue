@@ -5,19 +5,9 @@
         <h1 class="page-title">系统设置</h1>
         <p class="page-subtitle">密钥类字段留空表示保持原值不修改；所有凭据均以 0600 权限保存</p>
       </div>
-      <div class="btn-row">
-        <button class="btn" :disabled="testing" @click="sendTestNotify">
-          {{ testing ? '发送中…' : '发送测试通知' }}
-        </button>
-        <button class="btn btn-primary" :disabled="saving" @click="save">
-          {{ saving ? '保存中…' : '保存设置' }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="testResult" class="banner" :class="testResult.notify_status === 'sent' ? 'banner-ok' : 'banner-warn'">
-      测试通知结果：<strong>{{ testResult.notify_status }}</strong>
-      <span v-if="testResult.notify_error"> — {{ testResult.notify_error }}</span>
+      <button class="btn btn-primary" :disabled="saving" @click="save">
+        {{ saving ? '保存中…' : '保存设置' }}
+      </button>
     </div>
 
     <!-- Base & Risk -->
@@ -188,7 +178,16 @@
     <div class="card">
       <div class="card-title">
         <span>企微自建应用推送（推荐 · 复刻 MP 模式，零外部依赖）</span>
-        <label class="checkbox-row"><input type="checkbox" v-model="settings.notifications.wecom_app.enabled" /> 启用</label>
+        <div style="display:flex;align-items:center;gap:10px">
+          <label class="checkbox-row"><input type="checkbox" v-model="settings.notifications.wecom_app.enabled" /> 启用</label>
+          <button class="btn btn-sm" :disabled="testing" @click="sendTestNotify">
+            {{ testing ? '发送中…' : '发送测试通知' }}
+          </button>
+        </div>
+      </div>
+      <div v-if="testResult" class="banner mb-2" :class="testResult.notify_status === 'sent' ? 'banner-ok' : 'banner-warn'">
+        测试通知结果：<strong>{{ testResult.notify_status }}</strong>
+        <span v-if="testResult.notify_error"> — {{ testResult.notify_error }}</span>
       </div>
       <div class="form-grid">
         <div class="field">
