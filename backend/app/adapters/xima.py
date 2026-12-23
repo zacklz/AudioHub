@@ -284,7 +284,7 @@ class XimalayaAdapter(SourceAdapter):
         msg = str(body.get("msg") or "")
         if ret not in (0, 200):
             if ret == 1001:
-                if not self._get_cookie() or track_id == XIMA_VIP_TEST_TRACK_ID or not self._is_cookie_alive():
+                if not self._get_cookie() or not self._is_cookie_alive():
                     raise LoginExpired("喜马拉雅登录态已过期或未登录（ret=1001）：请重新扫码登录")
                 raise RiskSignalError(f"baseInfo ret={ret} msg={msg}")
             if ret in (3005,) or any(k in msg for k in ("系统繁忙", "频繁", "风控")):
@@ -373,6 +373,12 @@ class XimalayaAdapter(SourceAdapter):
                 status="unconfigured",
                 message="尚未扫码登录喜马拉雅（搜索可用，VIP/付费集下载需扫码）",
             )
+        if not self._is_cookie_alive():
+            return AccountHealth(
+                source=self.name,
+                status="expired",
+                message="喜马拉雅登录态已过期或未登录：请重新扫码登录",
+            )
         try:
             self.track_url(XIMA_VIP_TEST_TRACK_ID)
             return AccountHealth(source=self.name, status="ok", message="登录态有效")
@@ -382,7 +388,7 @@ class XimalayaAdapter(SourceAdapter):
             return AccountHealth(
                 source=self.name,
                 status="risk_limited",
-                message=f"遇到 ret=1001/风控信号（若非频率过高则可能 token 已过期）：{ex}",
+                message=f"登录态有效，但接口正处风控冷却中（无需重复扫码，等待冷却恢复即可）：{ex}",
             )
         except Exception as ex:
             return AccountHealth(source=self.name, status="expired", message=f"校验失败：{ex}")
@@ -437,8 +443,9 @@ class XimalayaAdapter(SourceAdapter):
             return {"qr_id": qr_id, "status": "waiting", "message": "等待扫码确认"}
         token = ""
         for c in set_cookies:
-            if c.startswith("1&_token="):
-                token = c.split(";", 1)[0].split("=", 1)[1]
+            c_clean = c.strip()
+            if c_clean.startswith("1&_token="):
+                token = c_clean.split(";", 1)[0].split("=", 1)[1]
                 break
         if token:
             self.config.set_secret_value("ximalaya", "cookie", token)
@@ -451,10 +458,17 @@ class XimalayaAdapter(SourceAdapter):
                 "message": "扫码成功，token 已加密保存（0600）",
                 "health": health.to_dict(),
             }
+        with self._qr_lock:
+            if self._qr_sessions.get(qr_id, {}).get("status") == "confirmed":
+                return {"qr_id": qr_id, "status": "confirmed", "message": "已登录成功"}
         if st in (3, -1, -2) or body.get("ret") != 0:
             return {
                 "qr_id": qr_id,
                 "status": "expired",
                 "message": str(body.get("msg") or f"二维码终态 status={st}"),
             }
+        if st == 32:
+            return {"qr_id": qr_id, "status": "scanning", "message": "已扫码，请在手机上点击确认登录"}
+        if st == 2:
+            return {"qr_id": qr_id, "status": "scanning", "message": "手机已确认，正在完成登录…"}
         return {"qr_id": qr_id, "status": "scanning", "message": f"状态更新 status={st}"}

@@ -120,6 +120,27 @@ def test_xima_expired_cookie_raises_login_expired_not_risk(tmp_env, monkeypatch)
         adapter.track_url("12345")
 
 
+def test_xima_account_status_and_qr_distinguish_risk_from_expired(tmp_env, monkeypatch):
+    from app.adapters.xima import XIMA_VIP_TEST_TRACK_ID
+
+    cfg, _, _, _ = tmp_env
+    cfg.update_secrets({"ximalaya": {"cookie": "valid_token_999999"}})
+    adapter = XimalayaAdapter(cfg)
+
+    monkeypatch.setattr(
+        "app.adapters.xima.legacy.http_get_json",
+        lambda *a, **kw: {"ret": 1001, "msg": "系统繁忙，请稍后再试!"},
+    )
+    monkeypatch.setattr(adapter, "_is_cookie_alive", lambda: True)
+    health_rl = adapter.account_status()
+    assert health_rl.status == "risk_limited"
+    assert "无需重复扫码" in health_rl.message
+
+    monkeypatch.setattr(adapter, "_is_cookie_alive", lambda: False)
+    health_exp = adapter.account_status()
+    assert health_exp.status == "expired"
+
+
 def test_qqvip_probe_ignores_alert50_when_msgid0(tmp_env):
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"qqvip": {"musicid": "123456", "musickey": "valid_key_123456", "loginType": "1"}})

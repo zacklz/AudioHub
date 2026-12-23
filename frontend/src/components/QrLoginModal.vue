@@ -52,6 +52,7 @@ const remainingSec = ref(300)
 
 let pollTimer = null
 let countdownTimer = null
+let polling = false
 
 const title = computed(() => {
   if (props.source === 'xima') return '喜马拉雅扫码登录'
@@ -109,23 +110,30 @@ async function startQr() {
 }
 
 async function pollOnce() {
-  if (!qrId.value) return
+  if (!qrId.value || polling || status.value === 'confirmed' || status.value === 'expired') return
+  polling = true
   try {
     const path = props.source === 'xima'
       ? `/api/sources/xima/qr/${qrId.value}`
       : `/api/sources/qqvip/qr/${qrId.value}`
     const res = await api.get(path)
+    if (status.value === 'confirmed') return
     status.value = res.status
     statusText.value = res.message || res.status
     if (res.status === 'confirmed') {
       clearTimers()
-      showToast('扫码登录成功，凭据已保存', 'ok')
+      const msg = res.health?.status === 'risk_limited'
+        ? '扫码登录成功，凭据已保存（接口当前处于风控冷却中，无需重复扫码）'
+        : '扫码登录成功，凭据已保存'
+      showToast(msg, res.health?.status === 'risk_limited' ? 'warn' : 'ok')
       emit('success', res)
     } else if (res.status === 'expired' || res.status === 'error') {
       clearTimers()
     }
   } catch (e) {
     // keep polling transient glitches
+  } finally {
+    polling = false
   }
 }
 
