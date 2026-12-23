@@ -335,6 +335,10 @@ class TaskRunner:
                 if self._daily_quota_reached(source, params.daily_limit):
                     return self._pause_daily_quota(task_id, task, manifest, params.daily_limit or 0)
 
+                ensure_catalog_fn = getattr(adapter, "ensure_catalog", None)
+                if callable(ensure_catalog_fn):
+                    ensure_catalog_fn(album_id, [str(e["id"]) for e in todo])
+
                 plan_fn = getattr(adapter, "plan", None)
                 if callable(plan_fn):
                     plan_fn([str(e["id"]) for e in todo])

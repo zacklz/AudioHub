@@ -187,6 +187,111 @@ def test_xima_free_track_falls_back_to_anon_mobile_on_account_1001(tmp_env, monk
         adapter.track_url(XIMA_VIP_TEST_TRACK_ID)
 
 
+def test_xima_revision_play_fallback_and_qqvip_ensure_catalog(tmp_env, monkeypatch):
+    from app.engine.manifest import init_manifest, save_manifest
+    from app.engine.runner import TaskRunner
+
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"ximalaya": {"cookie": "valid_token_999999"}})
+    adapter = XimalayaAdapter(cfg)
+    monkeypatch.setattr(adapter, "_is_cookie_alive", lambda: True)
+    monkeypatch.setattr("app.adapters.xima.legacy.xm_sign", lambda _dev: "sig")
+
+    def fake_get(url, headers, **kw):
+        if "revision/play/tracks" in url:
+            return {
+                "ret": 200,
+                "data": {
+                    "tracksForAudioPlay": [
+                        {
+                            "trackId": 207054460,
+                            "isPaid": False,
+                            "albumIsSample": False,
+                            "canPlay": True,
+                            "duration": 519,
+                            "src": "http://aod.cos.tx.xmcdn.com/free_rev.m4a",
+                        }
+                    ]
+                },
+            }
+        if headers.get("Cookie"):
+            return {"ret": 1001, "msg": "系统繁忙，请稍后再试!"}
+        return {"ret": 50, "msg": "未登陆"}
+
+    monkeypatch.setattr("app.adapters.xima.legacy.http_get_json", fake_get)
+    info = adapter.track_url("207054460")
+    assert info.url == "http://aod.cos.tx.xmcdn.com/free_rev.m4a"
+    assert info.size == 0
+
+    # QQ Music resume with existing manifest on disk must warm _catalog via ensure_catalog
+    cfg.update_secrets({"qqvip": {"musicid": "1001", "musickey": "valid_key_123", "loginType": "1"}})
+    calls = {"album": 0}
+
+    def fake_musicu(body):
+        if "AlbumSongList" in body:
+            calls["album"] += 1
+            return {
+                "AlbumSongList": {
+                    "data": {
+                        "totalNum": 1,
+                        "songList": [
+                            {
+                                "songInfo": {
+                                    "mid": "MID_RESUME_1",
+                                    "index_album": 1,
+                                    "name": "第1集",
+                                    "interval": 300,
+                                    "pay": {"pay_play": 1},
+                                    "action": {"alert": 50, "msgid": 0},
+                                    "file": {"size_128mp3": 20000},
+                                    "album": {"name": "第九特区"},
+                                }
+                            }
+                        ],
+                    }
+                }
+            }
+        return {
+            "music.vkey.GetVkey.UrlGetVkey": {
+                "code": 0,
+                "data": {
+                    "sip": ["https://cdn.example/"],
+                    "midurlinfo": [{"songmid": "MID_RESUME_1", "purl": "resumed.mp3"}],
+                },
+            }
+        }
+
+    qq = QqvipAdapter(cfg, musicu_fn=fake_musicu)
+    out_dir = pg.staging_root / "第九特区 - 头陀渊工作室"
+    manifest = init_manifest(
+        source="qqvip",
+        album_id="ALB_QQ",
+        title="第九特区",
+        episodes=[{"id": "MID_RESUME_1", "index": 1, "title": "第1集"}],
+    )
+    save_manifest(out_dir, manifest)
+    task = db.create_task(
+        task_type="download",
+        source="qqvip",
+        album_id="ALB_QQ",
+        title="第九特区",
+        narrator="头陀渊工作室",
+        output_dir=str(out_dir),
+        profile="standard",
+        params={"sleep_sec": 0.0, "batch_size": 10, "batch_pause_sec": 0.0, "max_per_run": 100},
+    )
+
+    def dl(url: str, dest: str) -> int:
+        Path(dest).write_bytes(b"a" * 20000)
+        return 20000
+
+    runner = TaskRunner(db=db, path_guard=pg, adapters={"qqvip": qq}, download_fn=dl)
+    res = runner.run(task["id"], qq)
+    assert res["status"] == "done"
+    assert res["done_episodes"] == 1
+    assert calls["album"] == 1
+
+
 def test_qqvip_probe_ignores_alert50_when_msgid0(tmp_env):
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"qqvip": {"musicid": "123456", "musickey": "valid_key_123456", "loginType": "1"}})

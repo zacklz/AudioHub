@@ -239,6 +239,16 @@ class QqvipAdapter(SourceAdapter):
 
     # ---------------------------- Batch Link Cache (Bug-fixed plan() with injectable clock) ----------------------------
 
+    def ensure_catalog(self, album_id: str, track_ids: Optional[List[str]] = None) -> None:
+        """Warm in-memory _catalog on resume/restart when manifest was loaded from disk."""
+        need = (
+            any(str(tid) not in self._catalog for tid in track_ids)
+            if track_ids
+            else not self._catalog
+        )
+        if need:
+            self.episodes(album_id)
+
     def plan(self, track_ids: List[str]) -> None:
         """Retain ONLY tracks that are pending in this round AND have not expired."""
         self._pending = [str(i) for i in track_ids]

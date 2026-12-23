@@ -290,6 +290,38 @@ class XimalayaAdapter(SourceAdapter):
             h,
         )
 
+    def _fetch_revision_play_track(self, track_id: str) -> Optional[TrackDownloadInfo]:
+        try:
+            body = legacy.http_get_json(
+                f"https://www.ximalaya.com/revision/play/tracks?trackIds={track_id}",
+                self._anon_headers(referer=f"https://www.ximalaya.com/sound/{track_id}"),
+            )
+        except Exception:
+            return None
+        if body.get("ret") not in (0, 200):
+            return None
+        tracks = (body.get("data") or {}).get("tracksForAudioPlay") or []
+        if not tracks:
+            return None
+        tr = tracks[0]
+        if str(tr.get("trackId") or "") != str(track_id):
+            return None
+        if tr.get("isPaid") or tr.get("albumIsSample") or not tr.get("canPlay"):
+            return None
+        src = str(tr.get("src") or "").strip()
+        if not src:
+            return None
+        if src.startswith("//"):
+            src = "https:" + src
+        media_type = "mp3" if ".mp3" in src.lower() else ("aac" if ".aac" in src.lower() else "m4a")
+        dur = tr.get("duration")
+        return TrackDownloadInfo(
+            url=src,
+            media_type=media_type,
+            size=0,
+            duration_sec=float(dur) if dur not in (None, "") else None,
+        )
+
     def track_url(self, track_id: str, force_refresh: bool = False) -> TrackDownloadInfo:
         has_cookie = bool(self._get_cookie())
         body = self._fetch_base_info(track_id, use_auth=has_cookie, mobile_ua=not has_cookie)
@@ -310,9 +342,17 @@ class XimalayaAdapter(SourceAdapter):
                     ):
                         body = anon_body
                         ret = anon_body.get("ret")
+                    else:
+                        rev = self._fetch_revision_play_track(track_id)
+                        if rev is not None:
+                            return rev
                 if ret not in (0, 200):
                     raise RiskSignalError(f"baseInfo ret={ret} msg={msg}")
             elif ret == 50 and not has_cookie:
+                if track_id != XIMA_VIP_TEST_TRACK_ID:
+                    rev = self._fetch_revision_play_track(track_id)
+                    if rev is not None:
+                        return rev
                 raise LoginExpired("喜马拉雅付费曲目需登录后下载（ret=50）：请先扫码登录")
             elif ret in (3005,) or any(k in msg for k in ("系统繁忙", "频繁", "风控")):
                 raise RiskSignalError(f"baseInfo ret={ret} msg={msg}")
