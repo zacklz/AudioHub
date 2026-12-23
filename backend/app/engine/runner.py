@@ -543,7 +543,7 @@ class TaskRunner:
                         if not bk_adapter:
                             fallback_disabled.add(bk_key)
                             continue
-                        if bk_src == "qqvip" and self._daily_quota_reached(bk_src, params.daily_limit or 1300):
+                        if bk_src == "qqvip" and self._daily_quota_reached(bk_src, params.daily_limit or 1500):
                             continue
                         if bk_key not in fallback_indices:
                             try:

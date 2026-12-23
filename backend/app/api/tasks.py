@@ -144,7 +144,7 @@ def create_task(body: CreateTaskRequest, request: Request) -> Dict[str, Any]:
     )
     out_dir = container.path_guard.assert_writable(container.path_guard.staging_root / folder, zone="staging")
 
-    qq_daily = int(settings.get("qq_daily_limit") or 1300)
+    qq_daily = int(settings.get("qq_daily_limit") or 1500)
     rate_params = default_rate_limit(
         body.source,
         total_episodes=body.estimated_total,
@@ -360,7 +360,7 @@ def update_task_speed(
     if task["status"] in ("done", "cancelled"):
         raise HTTPException(status_code=400, detail=f"当前状态 {task['status']} 不支持修改限速档")
     settings = container.config.get_settings()
-    qq_daily = int(settings.get("qq_daily_limit") or 1300)
+    qq_daily = int(settings.get("qq_daily_limit") or 1500)
     total_ep = int(task.get("total_episodes") or 0)
     cur_params = dict(task.get("params") or {})
     new_rate = default_rate_limit(

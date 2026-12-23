@@ -83,40 +83,6 @@ class QqvipAdapter(SourceAdapter):
             legacy.http_post(QQ_API, json.dumps(body).encode("utf-8"), QQ_HEADERS, 25).decode("utf-8", "ignore")
         )
 
-    def _read_sqmusic_fallback_cred(self) -> Optional[Dict[str, str]]:
-        """Optional fallback: read plug.qqvip.cookie from SqMusic ONLY when explicitly enabled."""
-        settings = self.config.get_settings()
-        fb = settings.get("sqmusic_fallback") or {}
-        if not fb.get("enabled") or not fb.get("base"):
-            return None
-        pw = ((self.config.get_secrets().get("sqmusic_fallback") or {}).get("password") or "")
-        base = str(fb["base"]).rstrip("/")
-        user = str(fb.get("user") or "")
-        login_body = json.dumps({"username": user, "password": pw, "device": "web"}).encode("utf-8")
-        req = urllib.request.Request(
-            base + "/api/config/login",
-            data=login_body,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=10, context=legacy.CTX) as r:
-            token = json.loads(r.read().decode("utf-8", "ignore"))["data"]["tokenValue"]
-        req2 = urllib.request.Request(
-            base + "/api/config/getConfigList",
-            headers={"sqmusic": token},
-        )
-        with urllib.request.urlopen(req2, timeout=15, context=legacy.CTX) as r:
-            items = json.loads(r.read().decode("utf-8", "ignore")).get("data") or []
-        raw = next((i.get("configValue") for i in items if i.get("configKey") == "plug.qqvip.cookie"), "") or ""
-        try:
-            ck = json.loads(raw) if raw else {}
-        except ValueError:
-            ck = {}
-        cred = {k: str(ck.get(k) or "") for k in ("musicid", "musickey", "loginType")}
-        if cred["musicid"] and cred["musickey"]:
-            cred["refresh_key"] = str(ck.get("refresh_key") or "")
-            return cred
-        return None
-
     def _cred(self) -> Dict[str, str]:
         sec = (self.config.get_secrets().get("qqvip") or {})
         cred = {
@@ -127,14 +93,7 @@ class QqvipAdapter(SourceAdapter):
         }
         if cred["musicid"] and cred["musickey"]:
             return cred
-        # Optional SqMusic compatibility (disabled by default)
-        try:
-            fb_cred = self._read_sqmusic_fallback_cred()
-            if fb_cred:
-                return fb_cred
-        except Exception:
-            pass
-        raise LoginExpired("QQ音乐尚未登录：请在账号页扫码登录 QQ音乐（或按需开启可选的 SqMusic 凭据读取）")
+        raise LoginExpired("QQ音乐尚未登录：请在账号页扫码登录 QQ音乐")
 
     # ---------------------------- Search (Direct, No Login Required) ----------------------------
 
@@ -310,7 +269,7 @@ class QqvipAdapter(SourceAdapter):
             msg = str(mod.get("msg") or "")
             if code in (1000, -1000) or any(k in msg.lower() for k in ("登录", "login", "auth")):
                 raise LoginExpired(
-                    f"QQ音乐登录态失效或被拒(code={code} {msg})：请重新扫码登录 qqvip（或检查可选 SqMusic）"
+                    f"QQ音乐登录态失效或被拒(code={code} {msg})：请重新扫码登录 QQ音乐"
                 )
             if any(k in msg.lower() for k in ("频繁", "freq", "risk", "限制")):
                 raise RiskSignalError(f"QQ 取链疑似风控 code={code} {msg}")

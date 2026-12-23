@@ -49,7 +49,7 @@ def agent_capabilities() -> Dict[str, Any]:
             "default_rate_limits": {
                 "xima_large_gt200": {"sleep_sec": 8.0, "batch_size": 30, "batch_pause_sec": 150.0, "max_per_run": 100},
                 "xima_small_le200": {"sleep_sec": 1.5, "batch_size": 30, "batch_pause_sec": 60.0, "max_per_run": 200},
-                "qqvip": {"sleep_sec": 4.0, "batch_size": 30, "batch_pause_sec": 120.0, "daily_limit": 1300},
+                "qqvip": {"sleep_sec": 4.0, "batch_size": 30, "batch_pause_sec": 120.0, "daily_limit": 1500},
                 "kw": {"sleep_sec": 1.0, "batch_size": 30, "batch_pause_sec": 45.0, "max_per_run": 200},
             },
         },
@@ -61,7 +61,7 @@ def agent_overview(request: Request) -> Dict[str, Any]:
     container = get_container(request)
     db_health = container.db.get_all_account_health()
     qq_quota = container.db.get_quota_usage("qqvip")
-    qq_limit = int(container.config.get_settings().get("qq_daily_limit") or 1300)
+    qq_limit = int(container.config.get_settings().get("qq_daily_limit") or 1500)
 
     sources: Dict[str, Any] = {}
     for name in container.adapters:
@@ -279,7 +279,7 @@ def agent_quick_order(body: QuickOrderRequest, request: Request) -> Dict[str, An
         album_id=body.album_id,
     )
     out_dir = container.path_guard.assert_writable(container.path_guard.staging_root / folder, zone="staging")
-    qq_daily = int(settings.get("qq_daily_limit") or 1300)
+    qq_daily = int(settings.get("qq_daily_limit") or 1500)
     use_profile = body.profile or str(settings.get("default_risk_profile") or "conservative")
     if use_profile not in ("conservative", "standard", "fast", "custom"):
         use_profile = "conservative"

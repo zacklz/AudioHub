@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app.api.deps import get_container, require_auth
@@ -47,8 +47,31 @@ def get_settings(request: Request) -> Dict[str, Any]:
 def update_settings(body: SettingsUpdateRequest, request: Request) -> Dict[str, Any]:
     container = get_container(request)
     if body.settings:
-        container.config.update_settings(body.settings)
-        if "allow_same_source_concurrency" in body.settings or "global_max_concurrency" in body.settings:
+        patch_settings = dict(body.settings)
+        new_qq_limit: Optional[int] = None
+        if "qq_daily_limit" in patch_settings and patch_settings["qq_daily_limit"] is not None:
+            try:
+                raw_lim = int(patch_settings["qq_daily_limit"])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="QQ音乐每日下载配额必须是整数")
+            new_qq_limit = max(500, min(3000, raw_lim))
+            patch_settings["qq_daily_limit"] = new_qq_limit
+        container.config.update_settings(patch_settings)
+        if new_qq_limit is not None:
+            for t in container.db.list_tasks(limit=200):
+                if (
+                    t.get("source") == "qqvip"
+                    and t.get("status") not in ("done", "cancelled")
+                    and t.get("profile") != "custom"
+                ):
+                    p = dict(t.get("params") or {})
+                    p["daily_limit"] = new_qq_limit
+                    if t.get("profile") in ("fast", "standard"):
+                        p["max_per_run"] = new_qq_limit
+                    else:
+                        p["max_per_run"] = min(new_qq_limit, max(650, new_qq_limit // 2))
+                    container.db.update_task(t["id"], params=p)
+        if "allow_same_source_concurrency" in patch_settings or "global_max_concurrency" in patch_settings:
             container.scheduler.trigger_dispatch()
     if body.secrets:
         # Never allow overwriting password_hash/session_secret via settings API

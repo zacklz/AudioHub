@@ -22,16 +22,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "allow_same_source_concurrency": False,
     "min_duration_sec": 180,
     "transcode_max_kbps": 320,
-    "qq_daily_limit": 1300,
+    "qq_daily_limit": 1500,
     "trial_sample_count": 3,
     "trial_min_duration_sec": 180,
     "default_risk_profile": "conservative",
     "risk_overrides": {},
-    "sqmusic_fallback": {
-        "enabled": False,
-        "base": "",
-        "user": "",
-    },
     "notifications": {
         "wecom_app": {
             "enabled": False,
@@ -78,9 +73,6 @@ DEFAULT_SECRETS: Dict[str, Any] = {
         "refresh_key": "",
         "loginType": "",
         "updated_at": "",
-    },
-    "sqmusic_fallback": {
-        "password": "",
     },
     "notifications": {
         "wecom_app": {

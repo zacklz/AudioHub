@@ -5,9 +5,6 @@
         <h1 class="page-title">关于 Audio Hub</h1>
         <p class="page-subtitle">版本信息、仓库地址与远程更新检查</p>
       </div>
-      <button class="btn btn-primary" :disabled="checking" @click="checkUpdate">
-        {{ checking ? '检查中…' : '检查更新' }}
-      </button>
     </div>
 
     <div class="grid-2">
@@ -88,11 +85,18 @@
     <div class="card mt-4">
       <div class="card-title">
         <span>远程更新状态</span>
-        <span v-if="updateInfo" class="badge" :class="updateBadgeClass">{{ updateBadgeText }}</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span v-if="updateInfo" class="badge" :class="updateBadgeClass">{{ updateBadgeText }}</span>
+          <button v-if="updateInfo" class="btn btn-sm" :disabled="checking" @click="checkUpdate">
+            {{ checking ? '检查中…' : '重新检查' }}
+          </button>
+        </div>
       </div>
 
       <div v-if="!updateInfo" class="empty-state">
-        点击右上角「检查更新」对比 GitHub 最新版本与 main 分支提交
+        <button class="btn btn-primary" :disabled="checking" @click="checkUpdate">
+          {{ checking ? '检查中…' : '检查更新' }}
+        </button>
       </div>
 
       <template v-else>
@@ -124,7 +128,7 @@
       </template>
 
       <div class="field-hint mt-3">
-        {{ about.update_note || '容器默认以非特权模式运行且不挂载 docker.sock，暂不支持容器内一键热更新；如需自动更新可在 NAS 上配合 DockerCopilot 或 Watchtower 追踪 latest 镜像。' }}
+        {{ about.update_note || '本应用仅支持检查新版本；更新镜像请执行 docker compose pull && docker compose up -d。' }}
       </div>
     </div>
   </div>

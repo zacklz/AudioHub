@@ -25,11 +25,25 @@
       <router-link to="/settings" class="nav-link">系统设置</router-link>
 
       <div class="sidebar-footer">
-        <button class="nav-link" style="width:100%;border:0;background:none;cursor:pointer;text-align:left" @click="toggleTheme">
-          {{ theme === 'dark' ? '切换白天模式' : '切换黑夜模式' }}
-        </button>
-        <router-link to="/about" class="nav-link">关于</router-link>
-        <button class="nav-link" style="width:100%;border:0;background:none;cursor:pointer;text-align:left" @click="doLogout">
+        <div class="sidebar-footer-row">
+          <router-link to="/about" class="nav-link" style="flex:1;margin-bottom:0">关于</router-link>
+          <button
+            type="button"
+            class="theme-icon-btn"
+            :title="theme === 'dark' ? '切换白天模式' : '切换夜间模式'"
+            :aria-label="theme === 'dark' ? '切换白天模式' : '切换夜间模式'"
+            @click="toggleTheme"
+          >
+            <svg v-if="theme === 'dark'" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+        </div>
+        <button class="nav-link" style="width:100%;border:0;background:none;cursor:pointer;text-align:left;margin-top:4px" @click="doLogout">
           退出登录
         </button>
       </div>
@@ -44,11 +58,19 @@
         </div>
         <div style="display:flex;gap:10px;align-items:center">
           <button
-            class="small"
-            style="border:1px solid rgba(255,255,255,0.2);background:none;color:#d0d5dd;border-radius:6px;padding:2px 8px;cursor:pointer"
+            type="button"
+            class="theme-icon-btn mobile"
+            :title="theme === 'dark' ? '切换白天模式' : '切换夜间模式'"
+            :aria-label="theme === 'dark' ? '切换白天模式' : '切换夜间模式'"
             @click="toggleTheme"
           >
-            {{ theme === 'dark' ? '白天' : '夜间' }}
+            <svg v-if="theme === 'dark'" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
           </button>
           <router-link to="/downloads" class="small" style="color:#d0d5dd">已下载</router-link>
           <router-link to="/events" class="small" style="color:#d0d5dd">日志</router-link>

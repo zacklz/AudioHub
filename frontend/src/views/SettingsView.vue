@@ -30,8 +30,35 @@
           <div class="field-hint">不同平台间默认可并行；同平台默认逐本排队，除非开启下方开关</div>
         </div>
         <div class="field">
-          <label>QQ音乐每日下载配额上限</label>
-          <input v-model.number="settings.qq_daily_limit" type="number" min="100" max="2000" class="input" />
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
+            <label style="margin:0">QQ音乐每日下载配额上限</label>
+            <strong class="small" style="color:var(--brand)">{{ settings.qq_daily_limit }} 集/日</strong>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <input
+              v-model.number="settings.qq_daily_limit"
+              type="range"
+              min="500"
+              max="3000"
+              step="50"
+              class="range-input"
+            />
+            <input
+              v-model.number="settings.qq_daily_limit"
+              type="number"
+              min="500"
+              max="3000"
+              step="50"
+              class="input"
+              style="width:92px;flex-shrink:0"
+              @blur="clampQqDailyLimit"
+            />
+          </div>
+          <div class="field-hint" style="display:flex;justify-content:space-between">
+            <span>500</span>
+            <span>默认 1500（保存后同步生效于未完成任务）</span>
+            <span>3000</span>
+          </div>
         </div>
         <div class="field">
           <label>试水短集判定阈值（秒）</label>
@@ -264,34 +291,6 @@
         编排接口：<code>GET /api/agent/overview</code>、<code>GET /api/agent/library</code>（只读盘库去重）、<code>POST /api/agent/quick-order</code>（支持 <code>dry_run</code>，正式创建任务强制试水门禁）。
       </div>
     </div>
-
-    <!-- Optional SqMusic Fallback -->
-    <div class="card">
-      <div class="card-title">
-        <span>高级可选：SqMusic 兼容兜底（默认关闭）</span>
-        <label class="checkbox-row"><input type="checkbox" v-model="settings.sqmusic_fallback.enabled" /> 启用</label>
-      </div>
-      <div class="field-hint mb-2">仅在直连酷我失败或未扫码 QQ 时尝试借用 SqMusic；正常情况下无需开启。</div>
-      <div class="form-grid">
-        <div class="field">
-          <label>SqMusic 地址</label>
-          <input v-model="settings.sqmusic_fallback.base" class="input" placeholder="http://192.168.1.10:8098" />
-        </div>
-        <div class="field">
-          <label>用户名</label>
-          <input v-model="settings.sqmusic_fallback.user" class="input" />
-        </div>
-        <div class="field">
-          <label>密码（留空不修改）</label>
-          <input
-            v-model="secretInputs.sqmusic_password"
-            type="password"
-            class="input"
-            :placeholder="masked.sqmusic_password ? `已配置（${masked.sqmusic_password}）` : '留空不修改'"
-          />
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -331,11 +330,10 @@ const settings = reactive({
   default_risk_profile: 'conservative',
   global_max_concurrency: 2,
   allow_same_source_concurrency: false,
-  qq_daily_limit: 1300,
+  qq_daily_limit: 1500,
   trial_min_duration_sec: 180,
   transcode_max_kbps: 320,
   disk_low_space_gb: 50,
-  sqmusic_fallback: { enabled: false, base: '', user: '' },
   notifications: {
     wecom_app: {
       enabled: false,
@@ -368,6 +366,12 @@ function applyNamingPreset() {
   if (namingPreset.value !== '__custom__') settings.naming_template = namingPreset.value
 }
 
+function clampQqDailyLimit() {
+  const n = Number(settings.qq_daily_limit)
+  if (!Number.isFinite(n)) settings.qq_daily_limit = 1500
+  else settings.qq_daily_limit = Math.max(500, Math.min(3000, Math.round(n / 50) * 50))
+}
+
 const namingPreview = computed(() => {
   const book = settings.auto_clean_names ? '第九特区' : '第九特区丨头陀渊演播丨搞笑热血都市'
   const narr = '头陀渊讲故事'
@@ -391,20 +395,17 @@ const secretInputs = reactive({
   wecom_corpsecret: '',
   wecom_bot_url: '',
   generic_webhook_secret: '',
-  sqmusic_password: '',
 })
 
 const masked = reactive({
   wecom_corpsecret: '',
   wecom_bot_url: '',
   generic_webhook_secret: '',
-  sqmusic_password: '',
 })
 
 function applyResponse(res) {
   const s = res.settings || {}
   Object.assign(settings, s, {
-    sqmusic_fallback: { ...settings.sqmusic_fallback, ...(s.sqmusic_fallback || {}) },
     notifications: {
       wecom_app: { ...settings.notifications.wecom_app, ...(s.notifications?.wecom_app || {}) },
       wecom_bot: { ...settings.notifications.wecom_bot, ...(s.notifications?.wecom_bot || {}) },
@@ -416,7 +417,6 @@ function applyResponse(res) {
   masked.wecom_corpsecret = sec.notifications?.wecom_app?.corpsecret || ''
   masked.wecom_bot_url = sec.notifications?.wecom_bot?.webhook_url || ''
   masked.generic_webhook_secret = sec.notifications?.generic_webhook?.secret || ''
-  masked.sqmusic_password = sec.sqmusic_fallback?.password || ''
 }
 
 const accountForm = reactive({
@@ -526,9 +526,6 @@ async function save() {
       secretsPatch.notifications = secretsPatch.notifications || {}
       secretsPatch.notifications.generic_webhook = { secret: secretInputs.generic_webhook_secret.trim() }
     }
-    if (secretInputs.sqmusic_password.trim()) {
-      secretsPatch.sqmusic_fallback = { password: secretInputs.sqmusic_password.trim() }
-    }
 
     const res = await api.put('/api/settings', {
       settings: JSON.parse(JSON.stringify(settings)),
@@ -539,7 +536,6 @@ async function save() {
     secretInputs.wecom_corpsecret = ''
     secretInputs.wecom_bot_url = ''
     secretInputs.generic_webhook_secret = ''
-    secretInputs.sqmusic_password = ''
     showToast('设置已保存', 'ok')
   } catch (e) {
     showToast(`保存失败：${e.message}`, 'err')

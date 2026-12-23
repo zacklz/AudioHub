@@ -83,7 +83,7 @@ def get_about(request: Request) -> Dict[str, Any]:
         "sources": list(container.adapters.keys()),
         "hot_update_supported": False,
         "update_command": "docker compose pull && docker compose up -d",
-        "update_note": "容器以非特权模式运行且未挂载 docker.sock，不支持容器内自更新代码；更新镜像请使用 docker compose pull 或配合 DockerCopilot / Watchtower。",
+        "update_note": "本应用仅支持检查新版本；更新镜像请执行 docker compose pull && docker compose up -d。",
     }
 
 

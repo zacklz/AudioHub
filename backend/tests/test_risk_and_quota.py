@@ -80,7 +80,8 @@ def test_prd_default_rate_limits():
     qq = default_rate_limit("qqvip", total_episodes=2000)
     assert qq.sleep_sec == 4.0
     assert qq.batch_pause_sec == 120.0
-    assert qq.daily_limit == 1300
+    assert qq.daily_limit == 1500
+    assert qq.max_per_run == 750
 
     kw_cons = default_rate_limit("kw", total_episodes=100, profile="conservative")
     kw_std = default_rate_limit("kw", total_episodes=100, profile="standard")

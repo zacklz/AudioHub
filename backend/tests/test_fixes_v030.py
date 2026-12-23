@@ -1193,7 +1193,12 @@ def test_fast_profile_defaults_and_qqvip_standard():
     assert p_qq_fast.sleep_sec == 0.2
     assert p_qq_fast.cdn_workers == 4
     assert p_qq_fast.batch_size == 100
-    assert p_qq_fast.daily_limit == 1300
+    assert p_qq_fast.daily_limit == 1500
+    assert p_qq_fast.max_per_run == 1500
+
+    p_qq_high = default_rate_limit("qqvip", 3000, profile="fast", qq_daily_limit=3000)
+    assert p_qq_high.daily_limit == 3000
+    assert p_qq_high.max_per_run == 3000
 
     p_xima_fast = default_rate_limit("xima", 1800, profile="fast")
     assert p_xima_fast.sleep_sec == 0.6
@@ -1331,3 +1336,11 @@ def test_runner_concurrent_cdn_batch_and_patch_speed_api(tmp_env):
         assert updated["params"]["sleep_sec"] == 0.2
         assert updated["params"]["skip"] == [1, 2]
         assert updated["params"]["raw_title"] == "原始标题"
+
+        # PUT /api/settings clamps qq_daily_limit to [500, 3000] and syncs non-finished qqvip tasks
+        assert client.put("/api/settings", json={"settings": {"qq_daily_limit": 200}}).json()["settings"]["qq_daily_limit"] == 500
+        assert client.put("/api/settings", json={"settings": {"qq_daily_limit": 9999}}).json()["settings"]["qq_daily_limit"] == 3000
+        synced = client.get(f"/api/tasks/{t_slow['id']}").json()
+        assert synced["params"]["daily_limit"] == 3000
+        assert synced["params"]["max_per_run"] == 3000
+        assert client.put("/api/settings", json={"settings": {"qq_daily_limit": 1500}}).json()["settings"]["qq_daily_limit"] == 1500

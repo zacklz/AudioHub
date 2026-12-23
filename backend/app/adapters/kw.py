@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import time
 import urllib.parse
-import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.adapters.base import (
@@ -35,13 +34,12 @@ class KuwoAdapter(SourceAdapter):
     ) -> None:
         self.config = config
         self._clock = clock
-        self._sq_token: Optional[str] = None
 
     @staticmethod
     def _headers() -> Dict[str, str]:
         return {"User-Agent": legacy.UA_XIMA, "Accept": "application/json, text/plain, */*"}
 
-    # ---------------------------- Direct Search (No SqMusic Required) ----------------------------
+    # ---------------------------- Direct Search ----------------------------
 
     def search(self, keyword: str, page: int = 1) -> List[AlbumSummary]:
         pn = max(0, int(page) - 1)
@@ -164,56 +162,7 @@ class KuwoAdapter(SourceAdapter):
             "tags": [],
         }
 
-    # ---------------------------- Direct Track URL + Optional SqMusic Fallback ----------------------------
-
-    def _sqmusic_track_url(self, track_id: str) -> TrackDownloadInfo:
-        fb = self.config.get_settings().get("sqmusic_fallback") or {}
-        if not fb.get("enabled") or not fb.get("base"):
-            raise RuntimeError("SqMusic 兜底未开启")
-        base = str(fb["base"]).rstrip("/")
-        user = str(fb.get("user") or "")
-        pw = str((self.config.get_secrets().get("sqmusic_fallback") or {}).get("password") or "")
-        if not self._sq_token:
-            login_body = json.dumps({"username": user, "password": pw, "device": "web"}).encode("utf-8")
-            req = urllib.request.Request(
-                base + "/api/config/login",
-                data=login_body,
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=10, context=legacy.CTX) as r:
-                self._sq_token = json.loads(r.read().decode("utf-8", "ignore"))["data"]["tokenValue"]
-        payload = json.dumps(
-            {
-                "plugName": "kw",
-                "id": str(track_id),
-                "brType": "KW_MP3_320",
-                "brTypes": ["KW_MP3_320", "KW_MP3_128"],
-            }
-        ).encode("utf-8")
-        req2 = urllib.request.Request(
-            base + "/api/music/getDownloadUrl",
-            data=payload,
-            headers={"sqmusic": self._sq_token, "Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req2, timeout=25, context=legacy.CTX) as r:
-            d = json.loads(r.read().decode("utf-8", "ignore"))
-        if d.get("code") != 200:
-            raise RuntimeError(f"SqMusic getDownloadUrl: {d.get('msg')}")
-        data = d.get("data")
-        u = data.get("url") if isinstance(data, dict) else data
-        ul = str(u or "").lower()
-        fmt = (
-            "flac" if ("format$flac" in ul or ".flac" in ul)
-            else "ogg" if ("format$ogg" in ul or ".ogg" in ul)
-            else "mp3" if ("format$mp3" in ul or ".mp3" in ul)
-            else "bin"
-        )
-        return TrackDownloadInfo(
-            url=str(u),
-            media_type=fmt,
-            size=0,
-            bit=str(data.get("bit") or "") if isinstance(data, dict) else "",
-        )
+    # ---------------------------- Direct Track URL ----------------------------
 
     def track_url(self, track_id: str, force_refresh: bool = False) -> TrackDownloadInfo:
         direct_err: Optional[Exception] = None
@@ -243,9 +192,6 @@ class KuwoAdapter(SourceAdapter):
             except Exception as ex:
                 direct_err = ex
 
-        # Optional SqMusic fallback (disabled by default)
-        if (self.config.get_settings().get("sqmusic_fallback") or {}).get("enabled"):
-            return self._sqmusic_track_url(track_id)
         raise direct_err or RuntimeError("酷我直链获取失败")
 
     def probe(self, album_id: str, sample_n: int = 10) -> ProbeResult:
@@ -301,7 +247,5 @@ class KuwoAdapter(SourceAdapter):
         return AccountHealth(
             source=self.name,
             status="anonymous_ok",
-            message="酷我源直连免登录可用（可选 SqMusic 兜底关闭中）"
-            if not (self.config.get_settings().get("sqmusic_fallback") or {}).get("enabled")
-            else "酷我源直连优先，已启用 SqMusic 可选兜底",
+            message="酷我源直连免登录可用",
         )

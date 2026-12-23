@@ -51,7 +51,7 @@ def get_dashboard(request: Request) -> Dict[str, Any]:
 
     db_health = container.db.get_all_account_health()
     qq_quota = container.db.get_quota_usage("qqvip")
-    qq_limit = int(container.config.get_settings().get("qq_daily_limit") or 1300)
+    qq_limit = int(container.config.get_settings().get("qq_daily_limit") or 1500)
     sources: List[Dict[str, Any]] = []
     for name, adapter in container.adapters.items():
         h = db_health.get(name) or {"source": name, "status": "unknown", "message": "尚未检测"}

@@ -33,9 +33,10 @@ def default_rate_limit(
     total_episodes: int = 0,
     profile: str = "conservative",
     overrides: Optional[Dict[str, Any]] = None,
-    qq_daily_limit: int = 1300,
+    qq_daily_limit: int = 1500,
 ) -> RateLimitParams:
     """Resolve PRD §5.3 default rate-limit parameters with distinct conservative, standard, and fast tiers."""
+    qq_limit = max(1, int(qq_daily_limit))
     if profile == "fast":
         if source == "xima":
             p = RateLimitParams(
@@ -51,8 +52,8 @@ def default_rate_limit(
                 sleep_sec=0.2,
                 batch_size=100,
                 batch_pause_sec=5.0,
-                max_per_run=min(1300, int(qq_daily_limit)),
-                daily_limit=int(qq_daily_limit),
+                max_per_run=qq_limit,
+                daily_limit=qq_limit,
                 max_per_run_pause_min=2,
                 cdn_workers=4,
             )
@@ -116,8 +117,8 @@ def default_rate_limit(
                 sleep_sec=0.8,
                 batch_size=40,
                 batch_pause_sec=15.0,
-                max_per_run=min(1300, int(qq_daily_limit)),
-                daily_limit=int(qq_daily_limit),
+                max_per_run=qq_limit,
+                daily_limit=qq_limit,
                 max_per_run_pause_min=3,
                 cdn_workers=3,
             )
@@ -126,8 +127,8 @@ def default_rate_limit(
                 sleep_sec=4.0,
                 batch_size=30,
                 batch_pause_sec=120.0,
-                max_per_run=min(650, int(qq_daily_limit)),
-                daily_limit=int(qq_daily_limit),
+                max_per_run=min(qq_limit, max(650, qq_limit // 2)),
+                daily_limit=qq_limit,
                 max_per_run_pause_min=10,
             )
     elif source == "kw":
