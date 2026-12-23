@@ -141,6 +141,52 @@ def test_xima_account_status_and_qr_distinguish_risk_from_expired(tmp_env, monke
     assert health_exp.status == "expired"
 
 
+def test_xima_free_track_falls_back_to_anon_mobile_on_account_1001(tmp_env, monkeypatch):
+    from app.adapters.xima import UA_XIMA_MOBILE, XIMA_VIP_TEST_TRACK_ID
+
+    cfg, _, _, _ = tmp_env
+    cfg.update_secrets({"ximalaya": {"cookie": "valid_token_999999"}})
+    adapter = XimalayaAdapter(cfg)
+    monkeypatch.setattr(adapter, "_is_cookie_alive", lambda: True)
+    monkeypatch.setattr("app.adapters.xima.legacy.xm_sign", lambda _dev: "sig")
+
+    seen_calls = []
+
+    def fake_get_json(url, headers, **kw):
+        seen_calls.append((headers.get("Cookie", ""), headers.get("User-Agent", "")))
+        if headers.get("Cookie"):
+            return {"ret": 1001, "msg": "系统繁忙，请稍后再试!"}
+        assert headers.get("User-Agent") == UA_XIMA_MOBILE
+        if XIMA_VIP_TEST_TRACK_ID in url:
+            return {"ret": 0, "trackInfo": {"isPaid": True, "isAuthorized": True, "playUrlList": [{"type": "M4A_64", "fileSize": 100, "url": "https://a.xmcdn.com/vip.m4a"}]}}
+        if "paid_only" in url:
+            return {"ret": 50, "msg": "未登陆"}
+        return {
+            "ret": 0,
+            "trackInfo": {
+                "isPaid": False,
+                "isAuthorized": True,
+                "duration": 519,
+                "playUrlList": [{"type": "M4A_64", "fileSize": 2000, "url": "https://a.xmcdn.com/free.m4a"}],
+            },
+        }
+
+    monkeypatch.setattr("app.adapters.xima.legacy.http_get_json", fake_get_json)
+
+    # Free track falls back to anonymous mobile UA and succeeds
+    info = adapter.track_url("207054460")
+    assert info.url == "https://a.xmcdn.com/free.m4a"
+    assert len(seen_calls) == 2
+
+    # Paid track cannot bypass via anonymous mobile UA and raises RiskSignalError
+    with pytest.raises(RiskSignalError):
+        adapter.track_url("paid_only")
+
+    # Health check test track must NOT fallback to anonymous so account cooldown stays visible
+    with pytest.raises(RiskSignalError):
+        adapter.track_url(XIMA_VIP_TEST_TRACK_ID)
+
+
 def test_qqvip_probe_ignores_alert50_when_msgid0(tmp_env):
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"qqvip": {"musicid": "123456", "musickey": "valid_key_123456", "loginType": "1"}})

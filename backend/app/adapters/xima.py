@@ -26,6 +26,10 @@ from app.config import AppConfig
 # Verified VIP test track from audioget.py (凡人修仙传 VIP track)
 XIMA_VIP_TEST_TRACK_ID = "891798236"
 QR_TTL_SECONDS = 300
+UA_XIMA_MOBILE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
 
 
 class XimalayaAdapter(SourceAdapter):
@@ -262,11 +266,16 @@ class XimalayaAdapter(SourceAdapter):
             # Conservative fallback: treat network error as transient rather than invalidating token
             return True
 
-    def track_url(self, track_id: str, force_refresh: bool = False) -> TrackDownloadInfo:
+    def _fetch_base_info(
+        self, track_id: str, *, use_auth: bool = True, mobile_ua: bool = False
+    ) -> Dict[str, Any]:
         sign = legacy.xm_sign(self.device_info)
         ts = int(self._clock() * 1000)
         url = f"https://www.ximalaya.com/mobile-playpage/track/v3/baseInfo/{ts}"
-        h = self._auth_headers(referer=f"https://www.ximalaya.com/sound/{track_id}")
+        referer = f"https://www.ximalaya.com/sound/{track_id}"
+        h = self._auth_headers(referer=referer) if use_auth else self._anon_headers(referer=referer)
+        if mobile_ua:
+            h["User-Agent"] = UA_XIMA_MOBILE
         h.update(
             {
                 "Origin": "https://www.ximalaya.com",
@@ -276,20 +285,39 @@ class XimalayaAdapter(SourceAdapter):
                 "Sec-Fetch-Site": "same-origin",
             }
         )
-        body = legacy.http_get_json(
+        return legacy.http_get_json(
             url + f"?device=www2&trackId={track_id}&trackQualityLevel=1",
             h,
         )
+
+    def track_url(self, track_id: str, force_refresh: bool = False) -> TrackDownloadInfo:
+        has_cookie = bool(self._get_cookie())
+        body = self._fetch_base_info(track_id, use_auth=has_cookie, mobile_ua=not has_cookie)
         ret = body.get("ret")
         msg = str(body.get("msg") or "")
         if ret not in (0, 200):
             if ret == 1001:
-                if not self._get_cookie() or not self._is_cookie_alive():
+                if not has_cookie or not self._is_cookie_alive():
                     raise LoginExpired("喜马拉雅登录态已过期或未登录（ret=1001）：请重新扫码登录")
+                if track_id != XIMA_VIP_TEST_TRACK_ID:
+                    anon_body = self._fetch_base_info(track_id, use_auth=False, mobile_ua=True)
+                    anon_info = (anon_body.get("data") or {}).get("trackInfo") or anon_body.get("trackInfo") or {}
+                    is_paid_unauth = bool(anon_info.get("isPaid")) and not bool(anon_info.get("isAuthorized"))
+                    if (
+                        anon_body.get("ret") in (0, 200)
+                        and not is_paid_unauth
+                        and (anon_info.get("playUrlList") or [])
+                    ):
+                        body = anon_body
+                        ret = anon_body.get("ret")
+                if ret not in (0, 200):
+                    raise RiskSignalError(f"baseInfo ret={ret} msg={msg}")
+            elif ret == 50 and not has_cookie:
+                raise LoginExpired("喜马拉雅付费曲目需登录后下载（ret=50）：请先扫码登录")
+            elif ret in (3005,) or any(k in msg for k in ("系统繁忙", "频繁", "风控")):
                 raise RiskSignalError(f"baseInfo ret={ret} msg={msg}")
-            if ret in (3005,) or any(k in msg for k in ("系统繁忙", "频繁", "风控")):
-                raise RiskSignalError(f"baseInfo ret={ret} msg={msg}")
-            raise RuntimeError(f"baseInfo ret={ret} msg={msg}")
+            else:
+                raise RuntimeError(f"baseInfo ret={ret} msg={msg}")
         info = (body.get("data") or {}).get("trackInfo") or body.get("trackInfo") or {}
         urls = []
         for it in info.get("playUrlList") or []:
