@@ -528,14 +528,21 @@ def test_account_health_auto_check_alerts_dedup_and_recovery(tmp_env):
 
 def test_qqvip_audiobook_search_prefers_st15_and_falls_back_to_st2(tmp_env):
     cfg, _, _, _ = tmp_env
-    called_types: List[int] = []
+    cfg.update_secrets({"qqvip": {"musicid": "998877", "musickey": "Q_H_L_testkey", "loginType": "1"}})
+    called: List[Tuple[int, str]] = []
+    flaky_once = {"hit": False}
 
     def fake_musicu(body):
         st = body["req"]["param"]["search_type"]
-        called_types.append(st)
+        authst = str((body.get("comm") or {}).get("authst") or "")
+        called.append((st, authst))
         if body["req"]["param"]["query"] == "青山" and st == 15:
+            if not flaky_once["hit"]:
+                flaky_once["hit"] = True
+                return {"req": {"code": 2001, "data": {"body": {"album": {"list": []}}}}}
             return {
                 "req": {
+                    "code": 0,
                     "data": {
                         "body": {
                             "album": {
@@ -550,12 +557,13 @@ def test_qqvip_audiobook_search_prefers_st15_and_falls_back_to_st2(tmp_env):
                                 ]
                             }
                         }
-                    }
+                    },
                 }
             }
         if body["req"]["param"]["query"] == "纯音乐专辑" and st == 2:
             return {
                 "req": {
+                    "code": 0,
                     "data": {
                         "body": {
                             "album": {
@@ -569,23 +577,24 @@ def test_qqvip_audiobook_search_prefers_st15_and_falls_back_to_st2(tmp_env):
                                 ]
                             }
                         }
-                    }
+                    },
                 }
             }
-        return {"req": {"data": {"body": {"album": {"list": []}}}}}
+        return {"req": {"code": 0, "data": {"body": {"album": {"list": []}}}}}
 
     qq = QqvipAdapter(cfg, musicu_fn=fake_musicu)
     res1 = qq.search("青山")
     assert len(res1) == 1
     assert res1[0].id == "002Wzygm2S5YBb"
     assert res1[0].episode_count == 1400
-    assert called_types == [15]
+    # Retried code=2001 on st=15 and sent logged-in authst
+    assert called == [(15, "Q_H_L_testkey"), (15, "Q_H_L_testkey")]
 
-    called_types.clear()
+    called.clear()
     res2 = qq.search("纯音乐专辑")
     assert len(res2) == 1
     assert res2[0].id == "00fallback"
-    assert called_types == [15, 2]
+    assert [st for st, _ in called] == [15, 2]
 
 
 def test_account_vip_info_parsing_and_persistence(tmp_env, monkeypatch):

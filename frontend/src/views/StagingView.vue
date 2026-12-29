@@ -2,16 +2,17 @@
   <div>
     <div class="page-header">
       <div>
-        <h1 class="page-title">已下载</h1>
-        <p class="page-subtitle">已完成及下载中的本地有声书目录清单与磁盘占用情况</p>
+        <h1 class="page-title">下载暂存</h1>
+        <p class="page-subtitle">下载中及待入库的暂存目录 · 已入库书籍请在「书库与续更」查看</p>
       </div>
       <div class="btn-row">
+        <router-link to="/subscriptions" class="btn">查看正式书库</router-link>
         <button class="btn" @click="load">刷新</button>
       </div>
     </div>
 
     <div class="banner banner-info" v-if="disk">
-      下载目录路径：<code>{{ root }}</code> · 当前磁盘可用 <strong>{{ disk.free_gb }} GB</strong>
+      暂存目录路径：<code>{{ root }}</code> · 当前磁盘可用 <strong>{{ disk.free_gb }} GB</strong>
     </div>
 
     <!-- Batch delete toolbar -->
@@ -33,7 +34,12 @@
     </div>
 
     <div class="card">
-      <div v-if="!items.length" class="empty-state">当前暂无已下载目录</div>
+      <div v-if="!items.length" class="empty-state">
+        <div>当前暂存目录为空（已入库书籍已移至正式书库）</div>
+        <div class="mt-3">
+          <router-link to="/subscriptions" class="btn btn-sm btn-primary">前往书库与续更</router-link>
+        </div>
+      </div>
 
       <!-- Desktop Table -->
       <div v-else class="desktop-table table-wrap">

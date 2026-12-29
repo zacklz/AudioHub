@@ -110,13 +110,24 @@ class QqvipAdapter(SourceAdapter):
             return cred
         raise LoginExpired("QQ音乐尚未登录：请在账号页扫码登录 QQ音乐")
 
-    # ---------------------------- Search (Direct, No Login Required) ----------------------------
+    # ---------------------------- Search (Authenticated when logged in, avoids code=2001 login-gate) ----------------------------
+
+    def _search_comm(self) -> Dict[str, Any]:
+        comm: Dict[str, Any] = {"ct": "19", "cv": "1859", "uin": "0"}
+        sec = self.config.get_secrets().get("qqvip") or {}
+        mid = str(sec.get("musicid") or "").strip()
+        mkey = str(sec.get("musickey") or "").strip()
+        ltype = str(sec.get("loginType") or "1").strip()
+        if mid and mkey:
+            comm.update({"uin": mid, "qq": mid, "authst": mkey, "tmeLoginType": ltype})
+        return comm
 
     def _search_by_type(
         self, keyword: str, page: int, search_type: int, num_per_page: int = 20
     ) -> List[AlbumSummary]:
+        comm = self._search_comm()
         body = {
-            "comm": {"ct": "19", "cv": "1859", "uin": "0"},
+            "comm": comm,
             "req": {
                 "module": "music.search.SearchCgiService",
                 "method": "DoSearchForQQMusicDesktop",
@@ -129,7 +140,16 @@ class QqvipAdapter(SourceAdapter):
                 },
             },
         }
-        d = self._musicu(body)
+        d: Dict[str, Any] = {}
+        for attempt in range(3):
+            d = self._musicu(body)
+            req_obj = d.get("req") or {}
+            # QQ anonymous search intermittently returns code=2001 (is_filter=-12 login gate);
+            # retry briefly if we hit it without crashing.
+            if req_obj.get("code") == 2001 and attempt < 2:
+                time.sleep(0.25)
+                continue
+            break
         albums = ((((d.get("req") or {}).get("data") or {}).get("body") or {}).get("album") or {}).get("list") or []
         out: List[AlbumSummary] = []
         for a in albums:
