@@ -834,5 +834,45 @@ def test_scraper_transcode_mp3_and_async_jobs(tmp_env):
         assert final_j["result"]["processed_count"] == 1
 
 
+def test_create_task_with_auto_subscribe_registers_subscribed_book(tmp_env):
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
+
+    container = AppContainer(
+        config=cfg,
+        adapters={"xima": GrowableSource("xima", 2), "qqvip": GrowableSource("qqvip", 2), "kw": GrowableSource("kw", 2)},
+        download_fn=lambda url, dest: (Path(dest).write_bytes(b"mp3" * 2048), 6144)[1],
+        transcode_fn=lambda s, **kw: TranscodeResult(final_path=s, file_size=6144, duration_sec=600.0, transcoded=False),
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+    with TestClient(create_app(container)) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        # Hold scheduler dispatch so we can inspect immediate book registration
+        container.scheduler.enqueue = lambda tid: None  # type: ignore[method-assign]
+        res = client.post(
+            "/api/tasks",
+            json={
+                "task_type": "download",
+                "source": "qqvip",
+                "album_id": "00HOTSERIAL1",
+                "title": "热门连载大作",
+                "narrator": "头陀渊",
+                "profile": "fast",
+                "auto_subscribe": True,
+            },
+        )
+        assert res.status_code == 200
+        t = res.json()
+        assert t["book_id"]
+        assert t["params"]["auto_subscribe"] is True
+        bk = db.get_book(t["book_id"])
+        assert bk is not None
+        assert bk["is_subscribed"] is True
+        assert bk["source"] == "qqvip"
+        assert bk["album_id"] == "00HOTSERIAL1"
+
+
+
 
 

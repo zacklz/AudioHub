@@ -33,6 +33,7 @@ class CreateTaskRequest(BaseModel):
     custom_params: Optional[Dict[str, Any]] = None
     estimated_total: int = 0
     fallback_sources: List[Dict[str, Any]] = Field(default_factory=list)
+    auto_subscribe: bool = False
 
 
 class RetryTaskRequest(BaseModel):
@@ -156,6 +157,7 @@ def create_task(body: CreateTaskRequest, request: Request) -> Dict[str, Any]:
     params_dict["raw_title"] = raw_title
     params_dict["skip"] = sorted(set(int(i) for i in body.skip))
     params_dict["trial_task_id"] = body.trial_task_id
+    params_dict["auto_subscribe"] = bool(body.auto_subscribe)
     params_dict["fallback_sources"] = [
         {"source": str(fs.get("source")), "album_id": str(fs.get("album_id")), "title": str(fs.get("title") or "")}
         for fs in (body.fallback_sources or [])
@@ -165,10 +167,31 @@ def create_task(body: CreateTaskRequest, request: Request) -> Dict[str, Any]:
         and (str(fs.get("source")) != body.source or str(fs.get("album_id")) != str(body.album_id))
     ]
 
+    linked_book_id: Optional[str] = None
+    if body.auto_subscribe and body.task_type == "download":
+        existing_bk = container.db.get_book_by_dir(str(out_dir)) or container.db.get_book_by_source_album(
+            body.source, str(body.album_id)
+        )
+        bk = container.db.upsert_book(
+            book_id=existing_bk["id"] if existing_bk else None,
+            title=display_title,
+            narrator=body.narrator or (existing_bk.get("narrator") if existing_bk else "") or "",
+            source=body.source,
+            album_id=str(body.album_id),
+            library_dir=str(out_dir),
+            manifest_linked=bool(existing_bk.get("manifest_linked")) if existing_bk else False,
+            skip_indices=params_dict["skip"],
+            naming_template=str(settings.get("naming_template") or "{index:04d} - {title}"),
+            is_subscribed=True,
+        )
+        if bk:
+            linked_book_id = bk["id"]
+
     task = container.db.create_task(
         task_type=body.task_type,
         source=body.source,
         album_id=body.album_id,
+        book_id=linked_book_id,
         title=display_title,
         narrator=body.narrator,
         output_dir=str(out_dir),

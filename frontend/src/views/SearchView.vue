@@ -301,8 +301,11 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { api, formatPlayCount, showToast, sourceLabel } from '../api/client'
 import AlbumWorkflowModal from '../components/AlbumWorkflowModal.vue'
+
+const route = useRoute()
 
 const query = ref('')
 const src = ref('all')
@@ -447,7 +450,16 @@ function searchTitleAcrossSources(title) {
   doSearch()
 }
 
-onMounted(loadDiscover)
+onMounted(() => {
+  const initQ = typeof route.query.q === 'string' ? route.query.q.trim() : ''
+  if (initQ) {
+    query.value = initQ
+    src.value = 'all'
+    doSearch()
+  } else {
+    loadDiscover()
+  }
+})
 
 function rowKey(item) {
   return `${item.source}:${item.id}`

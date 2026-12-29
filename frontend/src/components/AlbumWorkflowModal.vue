@@ -287,11 +287,15 @@
         </section>
       </div>
 
-      <div class="modal-footer">
+      <div class="modal-footer" style="flex-wrap:wrap;gap:8px">
         <button type="button" class="btn" style="margin-right:auto" @click="searchOtherSources">搜索全部版本</button>
+        <label class="checkbox-row small" style="margin-right:4px">
+          <input type="checkbox" v-model="autoSubscribe" />
+          下载并开启追更
+        </label>
         <button type="button" class="btn" @click="emit('close')">取消</button>
         <button type="button" class="btn btn-primary" :disabled="submitting" @click="submitDownload">
-          {{ submitting ? '正在加入下载队列…' : '开始下载' }}
+          {{ submitting ? '正在加入下载队列…' : (autoSubscribe ? '下载并追更' : '开始下载') }}
         </button>
       </div>
     </div>
@@ -305,11 +309,13 @@ import { api, formatBytes, formatDuration, formatPlayCount, showToast, sourceLab
 
 const props = defineProps({
   album: { type: Object, required: true },
+  defaultAutoSubscribe: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close', 'search-title'])
 const router = useRouter()
 
 const activeAlbum = ref({ ...props.album })
+const autoSubscribe = ref(Boolean(props.defaultAutoSubscribe))
 const detailLoading = ref(false)
 const detail = reactive({
   title: '',
@@ -659,10 +665,11 @@ async function submitDownload() {
       estimated_total: effectiveTotal.value || episodes.value.length || detail.episode_count || activeAlbum.value.episode_count || 0,
       custom_params: profile.value === 'custom' ? { ...custom } : null,
       fallback_sources: fallbacks,
+      auto_subscribe: Boolean(autoSubscribe.value),
     }
     const task = await api.post('/api/tasks', body)
     window.dispatchEvent(new Event('audiohub:tasks-changed'))
-    showToast('已开始下载', 'ok')
+    showToast(autoSubscribe.value ? '已加入下载队列并开启追更' : '已开始下载', 'ok')
     emit('close')
     router.push(`/tasks/${task.id}`)
   } catch (e) {

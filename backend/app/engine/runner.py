@@ -868,6 +868,9 @@ class TaskRunner:
                     existing_bk = self.db.get_book_by_dir(final_output_dir) or self.db.get_book_by_source_album(
                         source, album_id
                     )
+                    want_sub = bool((task.get("params") or {}).get("auto_subscribe")) or (
+                        bool(existing_bk.get("is_subscribed")) if existing_bk else False
+                    )
                     bk = self.db.upsert_book(
                         book_id=existing_bk["id"] if existing_bk else None,
                         title=task.get("title") or manifest.get("title") or out_dir.name,
@@ -878,7 +881,7 @@ class TaskRunner:
                         manifest_linked=True,
                         skip_indices=skip_indices,
                         naming_template=naming_template,
-                        is_subscribed=bool(existing_bk.get("is_subscribed")) if existing_bk else False,
+                        is_subscribed=want_sub,
                     )
                     if bk:
                         self.db.update_book(bk["id"], last_ep_count=max(done_cnt, total_cnt))
