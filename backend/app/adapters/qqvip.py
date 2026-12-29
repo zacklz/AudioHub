@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
@@ -122,6 +123,82 @@ class QqvipAdapter(SourceAdapter):
             comm.update({"uin": mid, "qq": mid, "authst": mkey, "tmeLoginType": ltype})
         return comm
 
+    def _search_mobile_audio(
+        self, keyword: str, page: int, num_per_page: int = 20
+    ) -> List[AlbumSummary]:
+        comm = self._search_comm()
+        body = {
+            "comm": comm,
+            "req": {
+                "module": "music.search.SearchCgiService",
+                "method": "DoSearchForQQMusicMobile",
+                "param": {
+                    "query": keyword,
+                    "page_num": int(page),
+                    "num_per_page": int(num_per_page),
+                    "search_type": 15,
+                },
+            },
+        }
+        d: Dict[str, Any] = {}
+        for attempt in range(3):
+            d = self._musicu(body)
+            req_obj = d.get("req") or {}
+            if req_obj.get("code") == 2001 and attempt < 2:
+                time.sleep(0.25)
+                continue
+            break
+        items = ((((d.get("req") or {}).get("data") or {}).get("body") or {}).get("item_audio") or [])
+        out: List[AlbumSummary] = []
+        for a in items:
+            if not isinstance(a, dict):
+                continue
+            mid = str(a.get("albummid") or "").strip()
+            if not mid:
+                continue
+            raw_name = str(a.get("name") or "")
+            clean_name = html.unescape(re.sub(r"</?em>", "", raw_name)).strip()
+            raw_singer = str(a.get("singer") or "")
+            clean_singer = html.unescape(re.sub(r"</?em>", "", raw_singer)).strip()
+            cover = str(a.get("pic") or "").strip()
+            if cover.startswith("http://"):
+                cover = "https://" + cover[len("http://"):]
+            if not cover and mid:
+                cover = f"https://y.qq.com/music/photo_new/T002R800x800M000{mid}.jpg"
+            cnt = a.get("song_num")
+            ap = a.get("audio_play") or {}
+            raw_play = ap.get("play_num")
+            play_count: Optional[int] = None
+            if raw_play not in (None, ""):
+                try:
+                    p_val = int(raw_play)
+                    if p_val > 0:
+                        play_count = p_val
+                except (TypeError, ValueError):
+                    pass
+            ci = a.get("custom_info") or {}
+            raw_extra: Dict[str, Any] = {}
+            if ci.get("audio_fav_cnt"):
+                raw_extra["fav_count"] = str(ci.get("audio_fav_cnt"))
+            if ci.get("audio_30d_playcnt"):
+                raw_extra["play_30d"] = str(ci.get("audio_30d_playcnt"))
+            out.append(
+                AlbumSummary(
+                    id=mid,
+                    source=self.name,
+                    title=clean_name,
+                    narrator=clean_singer,
+                    episode_count=int(cnt) if cnt not in (None, "") else None,
+                    publish_date=str(a.get("publish_date") or ""),
+                    play_count=play_count,
+                    score=None,  # QQ Music audiobooks do not expose star rating
+                    comment_count=None,
+                    cover_url=cover,
+                    raw_extra=raw_extra,
+                )
+            )
+        return out
+
     def _search_by_type(
         self, keyword: str, page: int, search_type: int, num_per_page: int = 20
     ) -> List[AlbumSummary]:
@@ -155,6 +232,8 @@ class QqvipAdapter(SourceAdapter):
         for a in albums:
             mid = str(a.get("albumMID") or "")
             cover = str(a.get("albumPic") or "")
+            if cover.startswith("http://"):
+                cover = "https://" + cover[len("http://"):]
             if not cover and mid:
                 cover = f"https://y.qq.com/music/photo_new/T002R800x800M000{mid}.jpg"
             cnt = a.get("song_count")
@@ -166,7 +245,7 @@ class QqvipAdapter(SourceAdapter):
                     narrator=str(a.get("singerName") or ""),
                     episode_count=int(cnt) if cnt not in (None, "") else None,
                     publish_date=str(a.get("publicTime") or ""),
-                    play_count=None,  # QQ Music public search does not expose album play count
+                    play_count=None,
                     score=None,
                     comment_count=None,
                     cover_url=cover,
@@ -175,9 +254,11 @@ class QqvipAdapter(SourceAdapter):
         return out
 
     def search(self, keyword: str, page: int = 1) -> List[AlbumSummary]:
-        # search_type=15 targets QQ Music audiobooks / long-audio albums;
-        # fall back to search_type=2 (music albums) only when st=15 returns nothing.
-        out = self._search_by_type(keyword, page=page, search_type=15)
+        # Mobile search_type=15 returns audiobooks WITH real play_num (play_count);
+        # fall back to desktop st=15 / st=2 only when mobile item_audio returns nothing.
+        out = self._search_mobile_audio(keyword, page=page)
+        if not out:
+            out = self._search_by_type(keyword, page=page, search_type=15)
         if not out:
             out = self._search_by_type(keyword, page=page, search_type=2)
         return out

@@ -520,38 +520,40 @@ def test_account_health_auto_check_alerts_dedup_and_recovery(tmp_env):
 def test_qqvip_audiobook_search_prefers_st15_and_falls_back_to_st2(tmp_env):
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"qqvip": {"musicid": "998877", "musickey": "Q_H_L_testkey", "loginType": "1"}})
-    called: List[Tuple[int, str]] = []
+    called: List[Tuple[str, int, str]] = []
     flaky_once = {"hit": False}
 
     def fake_musicu(body):
+        method = body["req"]["method"]
         st = body["req"]["param"]["search_type"]
         authst = str((body.get("comm") or {}).get("authst") or "")
-        called.append((st, authst))
-        if body["req"]["param"]["query"] == "青山" and st == 15:
+        called.append((method, st, authst))
+        if body["req"]["param"]["query"] == "青山" and method == "DoSearchForQQMusicMobile" and st == 15:
             if not flaky_once["hit"]:
                 flaky_once["hit"] = True
-                return {"req": {"code": 2001, "data": {"body": {"album": {"list": []}}}}}
+                return {"req": {"code": 2001, "data": {"body": {"item_audio": []}}}}
             return {
                 "req": {
                     "code": 0,
                     "data": {
                         "body": {
-                            "album": {
-                                "list": [
-                                    {
-                                        "albumMID": "002Wzygm2S5YBb",
-                                        "albumName": "青山丨头陀渊演播｜多人有声剧",
-                                        "singerName": "头陀渊讲故事",
-                                        "song_count": 1400,
-                                        "publicTime": "2024-05-01",
-                                    }
-                                ]
-                            }
+                            "item_audio": [
+                                {
+                                    "albummid": "002Wzygm2S5YBb",
+                                    "name": "<em>青山</em>丨头陀渊演播｜多人有声剧",
+                                    "singer": "头陀渊讲故事",
+                                    "song_num": 1400,
+                                    "publish_date": "2025-10-20",
+                                    "pic": "http://y.gtimg.cn/music/photo_new/T002R180x180M000002Wzygm2S5YBb_2.jpg",
+                                    "audio_play": {"play_num": 8257606},
+                                    "custom_info": {"audio_fav_cnt": "3806"},
+                                }
+                            ]
                         }
                     },
                 }
             }
-        if body["req"]["param"]["query"] == "纯音乐专辑" and st == 2:
+        if body["req"]["param"]["query"] == "纯音乐专辑" and method == "DoSearchForQQMusicDesktop" and st == 2:
             return {
                 "req": {
                     "code": 0,
@@ -571,21 +573,31 @@ def test_qqvip_audiobook_search_prefers_st15_and_falls_back_to_st2(tmp_env):
                     },
                 }
             }
-        return {"req": {"code": 0, "data": {"body": {"album": {"list": []}}}}}
+        return {"req": {"code": 0, "data": {"body": {"item_audio": [], "album": {"list": []}}}}}
 
     qq = QqvipAdapter(cfg, musicu_fn=fake_musicu)
     res1 = qq.search("青山")
     assert len(res1) == 1
     assert res1[0].id == "002Wzygm2S5YBb"
+    assert res1[0].title == "青山丨头陀渊演播｜多人有声剧"
     assert res1[0].episode_count == 1400
-    # Retried code=2001 on st=15 and sent logged-in authst
-    assert called == [(15, "Q_H_L_testkey"), (15, "Q_H_L_testkey")]
+    assert res1[0].play_count == 8257606
+    assert res1[0].cover_url.startswith("https://")
+    # Retried code=2001 on mobile st=15 and sent logged-in authst
+    assert called == [
+        ("DoSearchForQQMusicMobile", 15, "Q_H_L_testkey"),
+        ("DoSearchForQQMusicMobile", 15, "Q_H_L_testkey"),
+    ]
 
     called.clear()
     res2 = qq.search("纯音乐专辑")
     assert len(res2) == 1
     assert res2[0].id == "00fallback"
-    assert [st for st, _ in called] == [15, 2]
+    assert [(m, st) for m, st, _ in called] == [
+        ("DoSearchForQQMusicMobile", 15),
+        ("DoSearchForQQMusicDesktop", 15),
+        ("DoSearchForQQMusicDesktop", 2),
+    ]
 
 
 def test_account_vip_info_parsing_and_persistence(tmp_env, monkeypatch):
