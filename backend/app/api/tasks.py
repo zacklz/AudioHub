@@ -331,11 +331,9 @@ def retry_task(
     task = container.db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
-    # Protect finalized library & PT files from destructive retry/deletion
+    # Protect paths outside allowed writable library_root from retry/deletion
     if task.get("output_dir"):
         out_path = Path(task["output_dir"])
-        if container.path_guard.is_pt_path(out_path):
-            raise HTTPException(status_code=403, detail="PT 目录受保种只读保护，禁止重下修改")
         in_staging = False
         try:
             container.path_guard.assert_writable(out_path, zone="staging")
@@ -344,8 +342,8 @@ def retry_task(
             in_staging = False
         if not in_staging and task.get("task_type") != "incremental":
             raise HTTPException(
-                status_code=400,
-                detail="该任务已入库至正式听书库，为保护库内文件禁止直接重下覆盖；如需追更请使用「订阅续更」",
+                status_code=403,
+                detail="任务输出目录不在允许写入的听书目录内，已阻止重下修改",
             )
 
     reset_count = container.db.reset_episode_attempts(task_id, ep_indices=body.episodes)

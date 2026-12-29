@@ -99,7 +99,6 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
 
     shortcuts: List[Dict[str, Any]] = []
     for label, p in (
-        ("PT 有声书目录", path_guard.pt_root),
         ("听书目录", path_guard.library_root),
         ("媒体根目录", path_guard.media_root),
     ):
@@ -109,7 +108,6 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
                 {
                     "label": label,
                     "rel_path": rel,
-                    "is_pt_protected": path_guard.is_pt_path(p),
                 }
             )
 
@@ -118,7 +116,6 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
         if not entry.is_dir() or entry.name.startswith("."):
             continue
         is_lib = entry.resolve() == path_guard.library_root.resolve()
-        is_pt = path_guard.is_pt_path(entry)
         rel = str(entry.relative_to(path_guard.media_root))
         audio_cnt, total_bytes, has_subdirs = _count_audio_quick(entry, max_depth=2)
         entries.append(
@@ -128,7 +125,6 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
                 "audio_count": audio_cnt,
                 "size_bytes": total_bytes,
                 "has_subdirs": has_subdirs,
-                "is_pt_protected": is_pt,
                 "is_library_root": is_lib,
                 "same_fs_as_library": path_guard.same_filesystem(entry, path_guard.library_root),
             }
@@ -142,7 +138,6 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
         "parent_rel": parent_rel,
         "current_audio_count": cur_audio_cnt,
         "current_size_bytes": cur_bytes,
-        "is_pt_protected": path_guard.is_pt_path(safe_dir),
         "same_fs_as_library": same_fs_cur,
         "shortcuts": shortcuts,
         "entries": entries,
@@ -165,10 +160,8 @@ def scan_source_dir(
     if safe_dir.resolve() == path_guard.library_root.resolve():
         raise PathSecurityError("不能直接把正式听书库根目录作为整理源")
 
-    is_pt = path_guard.is_pt_path(safe_dir)
     is_in_library = (
-        not is_pt
-        and path_guard.is_library_path(safe_dir)
+        path_guard.is_library_path(safe_dir)
         and safe_dir.resolve() != path_guard.library_root.resolve()
     )
     same_fs = path_guard.same_filesystem(safe_dir, path_guard.library_root)
@@ -266,17 +259,15 @@ def scan_source_dir(
         allowed_modes = []
         if same_fs:
             allowed_modes.append("hardlink")
-        if not is_pt:
-            allowed_modes.append("move")
+        allowed_modes.append("move")
         allowed_modes.append("copy")
-        default_mode = "hardlink" if (is_pt and same_fs) else ("copy" if is_pt else ("hardlink" if same_fs else "copy"))
+        default_mode = "hardlink" if same_fs else "copy"
 
     non_mp3_count = sum(1 for fp in audio_paths if fp.suffix.lower() != ".mp3")
     return {
         "source_rel": str(safe_dir.relative_to(path_guard.media_root)),
         "source_abs": str(safe_dir),
         "folder_name": safe_dir.name,
-        "is_pt_protected": is_pt,
         "is_in_library": is_in_library,
         "has_hardlinks": has_hardlinks,
         "has_manifest": manifest is not None,
@@ -337,11 +328,7 @@ def preflight_scrape_organize(
     if src_dir.resolve() == path_guard.library_root.resolve():
         raise PathSecurityError("禁止将听书库根目录作为源目录")
 
-    is_pt = path_guard.is_pt_path(src_dir)
-    if is_pt and mode in ("move", "inplace"):
-        raise PathSecurityError("PT 目录受只读保种保护，禁止「移动/原地修改」源文件，请改用「硬链接」或「复制」模式")
-
-    is_in_library = not is_pt and path_guard.is_library_path(src_dir)
+    is_in_library = path_guard.is_library_path(src_dir)
     if mode == "inplace" and not is_in_library:
         raise PathSecurityError("仅听书目录内的书籍支持原地重新刮削")
 
@@ -390,8 +377,6 @@ def preflight_scrape_organize(
             raise PathSecurityError(f"非法文件路径（越出源目录）：{f_rel}")
         if not fp.is_file():
             raise FileNotFoundError(f"源文件不存在：{f_rel}")
-        if is_pt and mode in ("move", "inplace"):
-            raise PathSecurityError("PT 目录禁止移动或原地修改")
         ep_title = str(item.get("title") or item.get("clean_title") or fp.stem).strip()
         resolved_items.append((fp, ep_title))
         total_needed_bytes += fp.stat().st_size

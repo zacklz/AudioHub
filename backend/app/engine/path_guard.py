@@ -18,15 +18,24 @@ def _is_within(child: str, parent: str) -> bool:
 
 
 class PathGuard:
-    """Enforces 2-directory storage model: unified library/download root (/听书) and read-only PT root."""
+    """Enforces media_root / library_root whitelist and blocks path-traversal & symlink escapes."""
 
-    def __init__(self, media_root: Union[str, Path]) -> None:
+    def __init__(
+        self,
+        media_root: Union[str, Path],
+        library_root: Union[str, Path, None] = None,
+    ) -> None:
         self.media_root = Path(os.path.realpath(str(media_root)))
-        self.library_root = Path(os.path.realpath(str(self.media_root / "听书")))
-        # Download directory and audiobook library are unified to /听书;
-        # only PT downloads live separately under pt_root and hardlink into library_root.
+        env_lib = str(library_root or os.environ.get("AUDIOHUB_LIBRARY_DIR", "")).strip()
+        if env_lib:
+            p = Path(env_lib)
+            if not p.is_absolute():
+                p = self.media_root / p
+            self.library_root = Path(os.path.realpath(str(p)))
+        else:
+            self.library_root = Path(os.path.realpath(str(self.media_root / "听书")))
+        # Download directory and audiobook library are unified to library_root.
         self.staging_root = self.library_root
-        self.pt_root = Path(os.path.realpath(str(self.media_root / "PT下载" / "有声书")))
 
     def ensure_runtime_dirs(self) -> None:
         self.library_root.mkdir(parents=True, exist_ok=True)
@@ -38,20 +47,9 @@ class PathGuard:
         # Resolve absolute path and follow any symlinks to detect escape attempts
         return os.path.realpath(raw)
 
-    def is_pt_path(self, path: Union[str, Path]) -> bool:
-        real = self._resolve_real(path)
-        return _is_within(real, str(self.pt_root))
-
-    def assert_pt_readonly(self, path: Union[str, Path]) -> None:
-        """Hard-coded protection: PT directory files may NEVER be renamed, moved, or deleted."""
-        if self.is_pt_path(path):
-            raise PathSecurityError(f"PT 目录受只读保种保护，禁止修改/改名/移动/删除：{path}")
-
     def assert_writable(self, path: Union[str, Path], zone: str = "staging") -> Path:
-        """Ensure target path resolves strictly inside staging_root or library_root (never pt_root)."""
+        """Ensure target path resolves strictly inside library_root / staging_root."""
         real = self._resolve_real(path)
-        if _is_within(real, str(self.pt_root)):
-            raise PathSecurityError(f"禁止写入 PT 目录（做种保护）：{path}")
         if zone == "staging":
             allowed = str(self.staging_root)
         elif zone == "library":
@@ -59,21 +57,15 @@ class PathGuard:
         elif zone == "any_writable":
             if _is_within(real, str(self.staging_root)) or _is_within(real, str(self.library_root)):
                 return Path(real)
-            raise PathSecurityError(f"路径不在允许写入的白名单（暂存区/听书库）内：{path}")
+            raise PathSecurityError(f"路径不在允许写入的听书目录内：{path}")
         else:
             raise PathSecurityError(f"未知路径区域：{zone}")
         if not _is_within(real, allowed):
             raise PathSecurityError(f"路径越界（不在 {zone} 白名单内）：{path}")
         return Path(real)
 
-    def assert_readable_pt(self, path: Union[str, Path]) -> Path:
-        real = self._resolve_real(path)
-        if not _is_within(real, str(self.pt_root)):
-            raise PathSecurityError(f"路径不在 PT 有声书目录内：{path}")
-        return Path(real)
-
     def assert_readable_media(self, path: Union[str, Path]) -> Path:
-        """Allow read-only browsing strictly inside media_root (blocks traversal outside /资源下载)."""
+        """Allow browsing strictly inside media_root (blocks traversal outside media_root)."""
         real = self._resolve_real(path)
         if not _is_within(real, str(self.media_root)):
             raise PathSecurityError(f"路径越界（不在媒体根目录内）：{path}")

@@ -45,7 +45,7 @@ def agent_capabilities() -> Dict[str, Any]:
             "trial_gate": "不可绕过；quick-order(dry_run=false) 仍强制执行独立试水任务",
             "skip_policy": "片花排除必须显式传 skip 集号列表，服务端不做关键词自动批杀",
             "xima_search": "始终匿名请求，不消耗会员下载风控额度",
-            "pt_readonly": "PT 有声书目录硬编码只读保种保护",
+            "media_isolation": "读写严格限制在配置的媒体与听书目录白名单内，防路径穿越",
             "default_rate_limits": {
                 "xima_large_gt200": {"sleep_sec": 8.0, "batch_size": 30, "batch_pause_sec": 150.0, "max_per_run": 100},
                 "xima_small_le200": {"sleep_sec": 1.5, "batch_size": 30, "batch_pause_sec": 60.0, "max_per_run": 200},

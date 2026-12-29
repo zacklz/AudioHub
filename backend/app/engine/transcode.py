@@ -104,7 +104,7 @@ def process_audio_file(
         ok = transcode_runner(path, dst, target_kbps)
     else:
         r = subprocess.run(
-            [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-codec:a", "libmp3lame", "-b:a", f"{target_kbps}k", dst],
+            [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-vn", "-codec:a", "libmp3lame", "-b:a", f"{target_kbps}k", dst],
             capture_output=True,
         )
         ok = r.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0

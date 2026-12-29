@@ -28,11 +28,11 @@
       <div v-if="activeJob.current_file" class="small muted mt-2">当前处理：{{ activeJob.current_file }}</div>
     </div>
 
-    <div v-if="execResult" class="banner banner-ok mb-3">
+      <div v-if="execResult" class="banner banner-ok mb-3">
       整理完成：<strong>{{ execResult.target_folder }}</strong>（模式：{{ modeLabel(execResult.mode) }}，共处理
       <strong>{{ execResult.processed_count }}</strong> 集<template v-if="execResult.transcoded_count">，转码 MP3 {{ execResult.transcoded_count }} 集</template><template v-if="execResult.tagged_count">，写入标签 {{ execResult.tagged_count }} 集</template>）
       <span v-if="execResult.transcode_warning"> · {{ execResult.transcode_warning }}</span>
-      <span v-if="execResult.tags_skipped_for_hardlink"> · 硬链接文件已跳过修改标签以保种</span>
+      <span v-if="execResult.tags_skipped_for_hardlink"> · 硬链接文件已跳过修改标签</span>
       <router-link to="/subscriptions" class="small" style="margin-left:10px;text-decoration:underline">查看书库追更 →</router-link>
     </div>
 
@@ -56,7 +56,6 @@
       <div class="banner banner-info mb-3" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
           当前位置：<code>{{ browseData.media_root }}{{ browseData.current_rel ? '/' + browseData.current_rel : '' }}</code>
-          <span v-if="browseData.is_pt_protected" class="badge badge-warn" style="margin-left:8px">PT 保种只读保护</span>
         </div>
         <div class="btn-row">
           <button v-if="browseData.parent_rel !== null" class="btn btn-sm" @click="browse(browseData.parent_rel)">
@@ -94,8 +93,7 @@
               <td class="small">{{ ent.audio_count }} 个</td>
               <td class="small">{{ formatBytes(ent.size_bytes) }}</td>
               <td>
-                <span v-if="ent.is_library_root" class="badge badge-brand">正式听书库</span>
-                <span v-else-if="ent.is_pt_protected" class="badge badge-warn">PT 只读</span>
+                <span v-if="ent.is_library_root" class="badge badge-brand">听书目录</span>
                 <span v-else-if="ent.same_fs_as_library" class="badge badge-ok">同卷</span>
                 <span v-else class="badge badge-muted">跨卷</span>
               </td>
@@ -180,7 +178,6 @@
             <div class="btn-row" style="gap:6px">
               <span v-if="scanned.is_in_library" class="badge badge-info">原地重新刮削</span>
               <span v-if="scanned.has_existing_scrape" class="badge badge-warn">已有刮削数据</span>
-              <span v-if="scanned.is_pt_protected" class="badge badge-warn">PT 保种只读源</span>
             </div>
           </div>
 
@@ -251,7 +248,6 @@
                   class="btn btn-sm"
                   :class="mode === 'move' ? 'btn-primary' : ''"
                   :disabled="!scanned.allowed_modes.includes('move')"
-                  :title="scanned.is_pt_protected ? 'PT 目录禁止移动' : ''"
                   @click="setMode('move')"
                 >
                   移动
@@ -272,7 +268,7 @@
             <input type="checkbox" v-model="embedTags" :disabled="mode === 'hardlink' || scanned.has_hardlinks" />
             <span>
               写入音轨标签与封面
-              <span v-if="mode === 'hardlink' || scanned.has_hardlinks" class="muted">（含硬链接，自动跳过以保种）</span>
+              <span v-if="mode === 'hardlink' || scanned.has_hardlinks" class="muted">（硬链接不修改原文件）</span>
             </span>
           </label>
 

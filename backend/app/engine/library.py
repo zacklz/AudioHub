@@ -10,7 +10,7 @@ from app.engine.manifest import count_completed, load_manifest
 from app.engine.naming import clean_book_title
 from app.engine.path_guard import PathGuard
 
-AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".wav", ".aac", ".opus", ".wma"}
+AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".wav", ".aac", ".opus", ".wma", ".flv"}
 
 
 def scan_library_readonly(library_root: Path) -> List[Dict[str, Any]]:

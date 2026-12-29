@@ -71,15 +71,20 @@
                 <span v-if="b.last_new_count > 0" class="badge badge-ok" style="margin-left:4px">+{{ b.last_new_count }}</span>
               </td>
               <td>
-                <label class="checkbox-row small">
-                  <input
-                    type="checkbox"
-                    :checked="b.is_subscribed"
-                    :disabled="!isOnline(b) || busyId === b.id"
-                    @change="toggleSub(b, $event.target.checked)"
-                  />
-                  <span>{{ b.is_subscribed ? '已开启' : (isOnline(b) ? '关闭' : '未绑定源') }}</span>
-                </label>
+                <button
+                  v-if="isOnline(b)"
+                  type="button"
+                  role="switch"
+                  :aria-checked="b.is_subscribed"
+                  :aria-label="b.is_subscribed ? '关闭追更' : '开启追更'"
+                  class="toggle-switch"
+                  :class="{ on: b.is_subscribed }"
+                  :disabled="busyId === b.id"
+                  @click="toggleSub(b, !b.is_subscribed)"
+                >
+                  <span class="toggle-knob" />
+                </button>
+                <span v-else class="small muted">未绑定源</span>
               </td>
               <td class="small">
                 <div v-if="b.last_checked_at">{{ b.last_checked_at }}</div>
@@ -254,3 +259,39 @@ async function removeRecord(b) {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.toggle-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
+  background: rgba(148, 163, 184, 0.25);
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.toggle-switch.on {
+  background: var(--brand, #f97316);
+  border-color: var(--brand, #f97316);
+}
+.toggle-switch:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.toggle-knob {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transform: translateX(0);
+  transition: transform 0.18s ease;
+}
+.toggle-switch.on .toggle-knob {
+  transform: translateX(18px);
+}
+</style>

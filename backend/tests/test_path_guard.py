@@ -35,19 +35,22 @@ def test_blocks_symlink_escape(tmp_env, tmp_path: Path):
         pg.assert_writable(link / "file.mp3", zone="staging")
 
 
-def test_pt_directory_is_hardcoded_readonly(tmp_env):
+def test_library_dir_env_override_and_media_isolation(tmp_env, tmp_path: Path):
     _, _, pg, media_root = tmp_env
-    pt_file = media_root / "PT下载" / "有声书" / "剑来" / "0001.mp3"
-    pt_file.parent.mkdir(parents=True, exist_ok=True)
-    pt_file.write_bytes(b"seed")
+    # Outside library_root inside media_root: readable for file manager, NOT writable as task output
+    other_file = media_root / "downloads" / "剑来" / "0001.mp3"
+    other_file.parent.mkdir(parents=True, exist_ok=True)
+    other_file.write_bytes(b"audio")
 
     with pytest.raises(PathSecurityError):
-        pg.assert_pt_readonly(pt_file)
+        pg.assert_writable(other_file, zone="staging")
     with pytest.raises(PathSecurityError):
-        pg.assert_writable(pt_file, zone="staging")
+        pg.assert_writable(other_file, zone="library")
     with pytest.raises(PathSecurityError):
-        pg.assert_writable(pt_file, zone="library")
-    with pytest.raises(PathSecurityError):
-        pg.assert_writable(pt_file, zone="any_writable")
-    # Readable PT check passes
-    assert pg.assert_readable_pt(pt_file) == Path(os.path.realpath(str(pt_file)))
+        pg.assert_writable(other_file, zone="any_writable")
+    assert pg.assert_readable_media(other_file) == Path(os.path.realpath(str(other_file)))
+
+    # Custom library_root override works for open-source deployments
+    custom_pg = PathGuard(media_root, library_root="audiobooks")
+    assert custom_pg.library_root == Path(os.path.realpath(str(media_root / "audiobooks")))
+    assert custom_pg.staging_root == custom_pg.library_root

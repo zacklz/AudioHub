@@ -139,23 +139,23 @@ def test_p0_security_hardening_and_risk_keyword_and_kw_stub(tmp_env, monkeypatch
         )
         _LOGIN_LIMITER.reset("testclient")
 
-        # 4. Retry on PT task is blocked (403 protects seeding files from mutation/deletion)
-        pt_book = pg.pt_root / "PT保种保护书 - 演播"
-        pt_book.mkdir(parents=True, exist_ok=True)
-        ep_f = pt_book / "0001 - 第一集.mp3"
+        # 4. Retry on path outside writable library_root is blocked (403)
+        ext_book = pg.media_root / "外部目录" / "外部书 - 演播"
+        ext_book.mkdir(parents=True, exist_ok=True)
+        ep_f = ext_book / "0001 - 第一集.mp3"
         ep_f.write_bytes(b"mp3" * 2048)
-        t_pt = db.create_task(
+        t_ext = db.create_task(
             task_type="download",
             source="xima",
             album_id="100",
-            title="PT保种保护书",
+            title="外部书",
             narrator="演播",
-            output_dir=str(pt_book),
+            output_dir=str(ext_book),
             profile="conservative",
             params={},
             status="done",
         )
-        r_retry = client1.post(f"/api/tasks/{t_pt['id']}/retry", json={"episodes": [1]})
+        r_retry = client1.post(f"/api/tasks/{t_ext['id']}/retry", json={"episodes": [1]})
         assert r_retry.status_code == 403
         assert ep_f.is_file()  # File untouched!
 
@@ -281,20 +281,20 @@ def test_p1_library_import_manual_finalize_and_subscription_incremental(tmp_env)
         assert db.get_book_by_dir(str(pg.library_root / "手动入库书 - 演播")) is not None
 
 
-def test_local_scraper_hardlink_move_copy_and_pt_protection(tmp_env):
+def test_local_scraper_hardlink_move_copy_and_flv_support(tmp_env):
     cfg, db, pg, _ = tmp_env
     cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
 
-    # Prepare a PT audiobook directory (MUST be read-only for move, hardlink allowed without mutating inode)
-    pt_book = pg.pt_root / "剑来 - 大斌播讲"
-    pt_book.mkdir(parents=True, exist_ok=True)
-    f1 = pt_book / "02_第二集.mp3"
-    f2 = pt_book / "10_第十集.mp3"
-    f3 = pt_book / "00_片花预告.mp3"
+    # Prepare an external audiobook directory (supports hardlink, move, copy; also test .flv recognition)
+    ext_book = pg.media_root / "外部下载" / "剑来 - 大斌播讲"
+    ext_book.mkdir(parents=True, exist_ok=True)
+    f1 = ext_book / "02_第二集.flv"
+    f2 = ext_book / "10_第十集.mp3"
+    f3 = ext_book / "00_片花预告.mp3"
     for f in (f1, f2, f3):
-        f.write_bytes(b"pt-audio-data" * 512)
+        f.write_bytes(b"ext-audio-data" * 512)
 
-    # Prepare a non-PT local folder (move & copy both allowed)
+    # Prepare another local folder for move & copy verification
     other_book = pg.media_root / "其他有声书" / "凡人修仙传"
     other_book.mkdir(parents=True, exist_ok=True)
     o1 = other_book / "ep01.mp3"
@@ -311,16 +311,19 @@ def test_local_scraper_hardlink_move_copy_and_pt_protection(tmp_env):
     with TestClient(create_app(container)) as client:
         assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
 
-        # Browse root & PT dir
+        # Browse root -> universal shortcuts only (听书目录, 媒体根目录)
         br = client.get("/api/scraper/browse").json()
-        assert any(s["label"] == "PT 有声书目录" for s in br["shortcuts"])
+        labels = [s["label"] for s in br["shortcuts"]]
+        assert "听书目录" in labels and "媒体根目录" in labels
+        assert not any("PT" in lb for lb in labels)
 
-        # Scan PT dir -> natural sort puts 00_片花, 02_第二集, 10_第十集; move NOT in allowed_modes
-        sc = client.post("/api/scraper/scan", json={"path": "PT下载/有声书/剑来 - 大斌播讲"}).json()
-        assert sc["is_pt_protected"] is True
-        assert "move" not in sc["allowed_modes"]
+        # Scan external dir -> natural sort + .flv recognized + all modes allowed
+        sc = client.post("/api/scraper/scan", json={"path": "外部下载/剑来 - 大斌播讲"}).json()
         assert "hardlink" in sc["allowed_modes"]
-        assert [f["name"] for f in sc["files"]] == ["00_片花预告.mp3", "02_第二集.mp3", "10_第十集.mp3"]
+        assert "move" in sc["allowed_modes"]
+        assert "copy" in sc["allowed_modes"]
+        assert [f["name"] for f in sc["files"]] == ["00_片花预告.mp3", "02_第二集.flv", "10_第十集.mp3"]
+        assert sc["non_mp3_count"] == 1
         assert sc["files"][0]["skip_candidate"] is True
 
         # Online metadata match
@@ -330,24 +333,11 @@ def test_local_scraper_hardlink_move_copy_and_pt_protection(tmp_env):
         assert md["title"] == "剑来"
         assert md["author"] == "烽火戏诸侯"
 
-        # Attempting MOVE on PT directory MUST fail 403!
-        bad_move = client.post(
-            "/api/scraper/execute",
-            json={
-                "source_rel": "PT下载/有声书/剑来 - 大斌播讲",
-                "mode": "move",
-                "title": "剑来",
-                "narrator": "大斌",
-                "selected_files": [{"rel_path": "02_第二集.mp3", "title": "第二集"}],
-            },
-        )
-        assert bad_move.status_code == 403
-
-        # Hardlink organize PT directory -> same inode, original PT files intact, metadata.json written, embed_tags skipped!
+        # Hardlink organize -> same inode, original files intact, metadata.json written, embed_tags skipped!
         hl = client.post(
             "/api/scraper/execute",
             json={
-                "source_rel": "PT下载/有声书/剑来 - 大斌播讲",
+                "source_rel": "外部下载/剑来 - 大斌播讲",
                 "mode": "hardlink",
                 "title": "剑来",
                 "narrator": "大斌",
@@ -357,7 +347,7 @@ def test_local_scraper_hardlink_move_copy_and_pt_protection(tmp_env):
                 "source": "xima",
                 "album_id": "ALB_99",
                 "selected_files": [
-                    {"rel_path": "02_第二集.mp3", "title": "第二集"},
+                    {"rel_path": "02_第二集.flv", "title": "第二集"},
                     {"rel_path": "10_第十集.mp3", "title": "第十集"},
                 ],
                 "embed_tags": True,
@@ -368,7 +358,7 @@ def test_local_scraper_hardlink_move_copy_and_pt_protection(tmp_env):
         assert hl_data["processed_count"] == 2
         assert hl_data["tags_skipped_for_hardlink"] is True
         dst_pt = pg.library_root / "剑来 - 大斌"
-        dst_ep1 = dst_pt / "0001 - 第二集.mp3"
+        dst_ep1 = dst_pt / "0001 - 第二集.flv"
         assert dst_ep1.is_file()
         assert os.stat(dst_ep1).st_ino == os.stat(f1).st_ino  # True hardlink!
         assert f1.is_file() and f2.is_file() and f3.is_file()  # PT untouched!
