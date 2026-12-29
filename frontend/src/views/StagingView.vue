@@ -6,7 +6,7 @@
         <p class="page-subtitle">听书下载与书库一体目录 · 展示全部本地有声书及磁盘占用</p>
       </div>
       <div class="btn-row">
-        <router-link to="/subscriptions" class="btn">书库与续更</router-link>
+        <router-link to="/subscriptions" class="btn">书库追更</router-link>
         <button class="btn" @click="load">刷新</button>
       </div>
     </div>

@@ -2,7 +2,7 @@
   <div>
     <div class="page-header">
       <div>
-        <h1 class="page-title">书库与续更</h1>
+        <h1 class="page-title">书库追更</h1>
         <p class="page-subtitle">管理正式听书库书目、开启连载自动追更（每日 ≥10:00 检查）与 ABS 章节维护</p>
       </div>
       <div class="btn-row">

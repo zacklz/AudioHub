@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -21,7 +21,7 @@ from app.engine.naming import (
     render_folder_name,
 )
 from app.engine.path_guard import PathGuard, PathSecurityError
-from app.engine.transcode import probe_duration, sniff_ext
+from app.engine.transcode import detect_ffmpeg, probe_duration, process_audio_file, sniff_ext
 
 logger = logging.getLogger("audiohub.scraper")
 
@@ -271,6 +271,7 @@ def scan_source_dir(
         allowed_modes.append("copy")
         default_mode = "hardlink" if (is_pt and same_fs) else ("copy" if is_pt else ("hardlink" if same_fs else "copy"))
 
+    non_mp3_count = sum(1 for fp in audio_paths if fp.suffix.lower() != ".mp3")
     return {
         "source_rel": str(safe_dir.relative_to(path_guard.media_root)),
         "source_abs": str(safe_dir),
@@ -283,6 +284,8 @@ def scan_source_dir(
         "existing_scrape_files": existing_scrape_files,
         "existing_source": existing_source,
         "existing_album_id": existing_album_id,
+        "non_mp3_count": non_mp3_count,
+        "ffmpeg_available": bool(detect_ffmpeg()),
         "same_fs_as_library": same_fs,
         "allowed_modes": allowed_modes,
         "default_mode": default_mode,
@@ -298,7 +301,7 @@ def scan_source_dir(
     }
 
 
-def execute_scrape_organize(
+def preflight_scrape_organize(
     *,
     path_guard: PathGuard,
     db: Any,
@@ -310,19 +313,20 @@ def execute_scrape_organize(
     author: str = "",
     pub_year: str = "",
     intro: str = "",
-    cover_url: str = "",
-    tags: Optional[List[str]] = None,
     source: str = "local",
     album_id: str = "",
     selected_files: List[Dict[str, Any]],
-    embed_tags: bool = False,
     target_folder_override: str = "",
     overwrite: bool = False,
+    transcode_mp3: bool = False,
 ) -> Dict[str, Any]:
-    """Organize a local audiobook folder into library_root via hardlink, move, copy, or in-place re-scrape."""
+    """Validate scraper inputs, permissions, overwrite guard and disk space before execution."""
     mode = str(mode or "").strip().lower()
     if mode not in ("hardlink", "move", "copy", "inplace"):
         raise ValueError(f"不支持的整理模式：{mode}（仅支持 hardlink / move / copy / inplace）")
+
+    if transcode_mp3 and mode == "hardlink":
+        raise ValueError("硬链接模式不支持转码，请切换为「复制」或「移动」模式")
 
     clean_rel = str(source_rel or "").strip().lstrip("/")
     if not clean_rel:
@@ -348,13 +352,7 @@ def execute_scrape_organize(
     if not selected_files:
         raise ValueError("请至少保留 1 个音频文件进行整理")
 
-    # Never embed ID3/MP4 tags in-place on hardlinked files — it would mutate source inode and break PT seeding!
-    effective_embed = bool(embed_tags) and (mode != "hardlink")
-
-    auto_clean = bool(settings.get("auto_clean_names", True))
     folder_tmpl = str(settings.get("folder_template") or "{title} - {narrator}")
-    naming_tmpl = str(settings.get("naming_template") or "{index:04d} - {title}")
-
     book_title = str(title or "").strip()
     if not book_title:
         book_title, _ = _guess_title_narrator(src_dir.name)
@@ -379,7 +377,6 @@ def execute_scrape_organize(
 
     dst_dir = path_guard.assert_writable(path_guard.library_root / target_folder, zone="library")
 
-    # Pre-validate all source files resolve strictly inside src_dir before touching disk
     resolved_items: List[Tuple[Path, str]] = []
     total_needed_bytes = 0
     for item in selected_files:
@@ -402,7 +399,6 @@ def execute_scrape_organize(
     if not resolved_items:
         raise ValueError("没有可处理的有效音频文件")
 
-    # Overwrite safety check
     if mode == "inplace":
         has_existing_meta = (
             (src_dir / "metadata.json").is_file()
@@ -413,23 +409,101 @@ def execute_scrape_organize(
             raise FileExistsError("本地已有刮削数据，请确认覆盖后再重新刮削")
         if dst_dir.resolve() != src_dir.resolve() and dst_dir.exists():
             raise FileExistsError(f"听书目录已存在其他同名文件夹，已阻止合并覆盖：{dst_dir.name}")
-        # Refuse in-place reorg while an active download task writes to src_dir
         src_str = str(src_dir)
         for t in db.list_tasks(limit=200):
             if t.get("status") in ("running", "reconciling", "probing") and str(t.get("output_dir") or "") == src_str:
                 raise RuntimeError(f"目录「{src_dir.name}」有正在运行的下载任务，请先暂停后再刮削整理")
-        work_dir = src_dir
     else:
         if dst_dir.exists():
             if not overwrite:
                 raise FileExistsError(f"听书目录已存在同名书籍（可能已有刮削数据）：{dst_dir.name}")
             if dst_dir.resolve() == src_dir.resolve():
                 raise ValueError("源目录与目标目录相同，请使用原地重新刮削模式")
-            shutil.rmtree(dst_dir)
-        if mode == "copy" or (mode == "move" and not same_fs):
+        if mode == "copy" or (mode == "move" and not same_fs) or transcode_mp3:
             free_bytes = shutil.disk_usage(str(path_guard.library_root)).free
             if free_bytes < total_needed_bytes * 1.05:
                 raise RuntimeError("听书库所在磁盘剩余空间不足，已阻止执行")
+
+    return {
+        "mode": mode,
+        "clean_rel": clean_rel,
+        "src_dir": src_dir,
+        "dst_dir": dst_dir,
+        "same_fs": same_fs,
+        "book_title": book_title,
+        "narrator_clean": narrator_clean,
+        "author_clean": author_clean,
+        "year_clean": year_clean,
+        "resolved_items": resolved_items,
+    }
+
+
+def execute_scrape_organize(
+    *,
+    path_guard: PathGuard,
+    db: Any,
+    settings: Dict[str, Any],
+    source_rel: str,
+    mode: str,
+    title: str,
+    narrator: str = "",
+    author: str = "",
+    pub_year: str = "",
+    intro: str = "",
+    cover_url: str = "",
+    tags: Optional[List[str]] = None,
+    source: str = "local",
+    album_id: str = "",
+    selected_files: List[Dict[str, Any]],
+    embed_tags: bool = False,
+    target_folder_override: str = "",
+    overwrite: bool = False,
+    transcode_mp3: bool = False,
+    transcode_fn: Optional[Callable[..., Any]] = None,
+    progress_cb: Optional[Callable[[int, int, str], None]] = None,
+) -> Dict[str, Any]:
+    """Organize a local audiobook folder into library_root via hardlink, move, copy, or in-place re-scrape."""
+    pre = preflight_scrape_organize(
+        path_guard=path_guard,
+        db=db,
+        settings=settings,
+        source_rel=source_rel,
+        mode=mode,
+        title=title,
+        narrator=narrator,
+        author=author,
+        pub_year=pub_year,
+        intro=intro,
+        source=source,
+        album_id=album_id,
+        selected_files=selected_files,
+        target_folder_override=target_folder_override,
+        overwrite=overwrite,
+        transcode_mp3=transcode_mp3,
+    )
+    mode = pre["mode"]
+    clean_rel = pre["clean_rel"]
+    src_dir: Path = pre["src_dir"]
+    dst_dir: Path = pre["dst_dir"]
+    same_fs: bool = pre["same_fs"]
+    book_title: str = pre["book_title"]
+    narrator_clean: str = pre["narrator_clean"]
+    author_clean: str = pre["author_clean"]
+    year_clean: str = pre["year_clean"]
+    resolved_items: List[Tuple[Path, str]] = pre["resolved_items"]
+
+    # Never embed ID3/MP4 tags in-place on hardlinked files — it would mutate source inode and break PT seeding!
+    effective_embed = bool(embed_tags) and (mode != "hardlink")
+    auto_clean = bool(settings.get("auto_clean_names", True))
+    naming_tmpl = str(settings.get("naming_template") or "{index:04d} - {title}")
+    max_kbps = int(settings.get("transcode_max_kbps") or 320)
+    tc_fn = transcode_fn or process_audio_file
+
+    if mode == "inplace":
+        work_dir = src_dir
+    else:
+        if dst_dir.exists():
+            shutil.rmtree(dst_dir)
         dst_dir.mkdir(parents=True, exist_ok=False)
         work_dir = dst_dir
 
@@ -490,6 +564,8 @@ def execute_scrape_organize(
     # Transfer or in-place rename audio files sequentially with rendered naming template
     processed = 0
     tagged = 0
+    transcoded_count = 0
+    transcode_warning = ""
     hardlink_tags_skipped = False
     total_cnt = len(resolved_items)
     used_names: set = set()
@@ -540,6 +616,13 @@ def execute_scrape_organize(
                         k += 1
                     final_fp = work_dir / f"{stem}_{k}{ext}"
                 os.rename(str(cur_fp), str(final_fp))
+            if transcode_mp3 and final_fp.suffix.lower() != ".mp3":
+                tc_res = tc_fn(str(final_fp), max_kbps=max_kbps, enable_transcode=True)
+                final_fp = Path(tc_res.final_path)
+                if tc_res.transcoded:
+                    transcoded_count += 1
+                if tc_res.warning and not transcode_warning:
+                    transcode_warning = tc_res.warning
             old_to_new[old_name] = final_fp.name
             processed += 1
             if effective_embed and sniff_ext(str(final_fp)) is not None:
@@ -559,6 +642,8 @@ def execute_scrape_organize(
                     )
                     if ok_tag:
                         tagged += 1
+            if progress_cb:
+                progress_cb(processed, total_cnt, final_fp.name)
 
         # Keep .manifest.json filenames in sync if present
         manifest = load_manifest(work_dir)
@@ -591,6 +676,14 @@ def execute_scrape_organize(
             else:
                 shutil.copy2(str(src_fp), str(dst_fp))
 
+            if transcode_mp3 and dst_fp.suffix.lower() != ".mp3":
+                tc_res = tc_fn(str(dst_fp), max_kbps=max_kbps, enable_transcode=True)
+                dst_fp = Path(tc_res.final_path)
+                if tc_res.transcoded:
+                    transcoded_count += 1
+                if tc_res.warning and not transcode_warning:
+                    transcode_warning = tc_res.warning
+
             processed += 1
             if effective_embed and sniff_ext(str(dst_fp)) is not None:
                 ok_tag = embed_audio_metadata(
@@ -605,6 +698,8 @@ def execute_scrape_organize(
                 )
                 if ok_tag:
                     tagged += 1
+            if progress_cb:
+                progress_cb(processed, total_cnt, dst_fp.name)
         final_dir = work_dir
 
     # Register/update in books table preserving existing subscription & ABS linkage
@@ -647,6 +742,8 @@ def execute_scrape_organize(
         "target_folder": final_dir.name,
         "processed_count": processed,
         "tagged_count": tagged,
+        "transcoded_count": transcoded_count,
+        "transcode_warning": transcode_warning,
         "tags_skipped_for_hardlink": (bool(embed_tags) and mode == "hardlink") or hardlink_tags_skipped,
         "cover_written": cover_written,
         "book": book,

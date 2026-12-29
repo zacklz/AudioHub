@@ -297,7 +297,7 @@
         </div>
       </div>
       <div class="field-hint mt-2">
-        连载续更完成或在「书库与续更」手动点击 ABS 补章时，会自动备份旧章节 JSON 后按新增音轨追加章节，且<strong>绝不触发库重扫</strong>。
+        连载续更完成或在「书库追更」手动点击 ABS 补章时，会自动备份旧章节 JSON 后按新增音轨追加章节，且<strong>绝不触发库重扫</strong>。
       </div>
     </div>
 

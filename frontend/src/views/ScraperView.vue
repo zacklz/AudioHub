@@ -2,8 +2,8 @@
   <div>
     <div class="page-header">
       <div>
-        <h1 class="page-title">本地刮削整理</h1>
-        <p class="page-subtitle">浏览本地其他途径下载的有声书，联网匹配元数据后通过硬链接 / 移动 / 复制整理入库</p>
+        <h1 class="page-title">文件管理</h1>
+        <p class="page-subtitle">浏览本地有声书目录，支持刮削元数据、硬链接 / 移动 / 复制 / 原地整理及可选转码 MP3</p>
       </div>
       <div class="btn-row">
         <button v-if="scanned" class="btn" @click="resetSelection">重新选目录</button>
@@ -11,11 +11,29 @@
       </div>
     </div>
 
+    <!-- Running async job progress banner -->
+    <div v-if="activeJob && activeJob.status === 'running'" class="card mb-3" style="padding:12px 16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px">
+        <strong>
+          {{ activeJob.transcode_mp3 ? '转码并整理中' : '整理中' }}：《{{ activeJob.title }}》（{{ modeLabel(activeJob.mode) }}）
+        </strong>
+        <span class="small muted">{{ activeJob.done }} / {{ activeJob.total }} 集</span>
+      </div>
+      <div class="progress-track">
+        <div
+          class="progress-fill ok"
+          :style="{ width: Math.min(100, (activeJob.done / Math.max(1, activeJob.total)) * 100) + '%' }"
+        />
+      </div>
+      <div v-if="activeJob.current_file" class="small muted mt-2">当前处理：{{ activeJob.current_file }}</div>
+    </div>
+
     <div v-if="execResult" class="banner banner-ok mb-3">
-      整理入库成功：<strong>{{ execResult.target_folder }}</strong>（模式：{{ modeLabel(execResult.mode) }}，共处理
-      <strong>{{ execResult.processed_count }}</strong> 集<template v-if="execResult.tagged_count">，写入标签 {{ execResult.tagged_count }} 集</template>）
-      <span v-if="execResult.tags_skipped_for_hardlink"> · 硬链接模式已自动跳过修改音频标签以保护源文件哈希</span>
-      <router-link to="/subscriptions" class="small" style="margin-left:10px;text-decoration:underline">查看书库 →</router-link>
+      整理完成：<strong>{{ execResult.target_folder }}</strong>（模式：{{ modeLabel(execResult.mode) }}，共处理
+      <strong>{{ execResult.processed_count }}</strong> 集<template v-if="execResult.transcoded_count">，转码 MP3 {{ execResult.transcoded_count }} 集</template><template v-if="execResult.tagged_count">，写入标签 {{ execResult.tagged_count }} 集</template>）
+      <span v-if="execResult.transcode_warning"> · {{ execResult.transcode_warning }}</span>
+      <span v-if="execResult.tags_skipped_for_hardlink"> · 硬链接文件已跳过修改标签以保种</span>
+      <router-link to="/subscriptions" class="small" style="margin-left:10px;text-decoration:underline">查看书库追更 →</router-link>
     </div>
 
     <!-- Step 1: Browse local directory -->
@@ -224,7 +242,7 @@
                   class="btn btn-sm"
                   :class="mode === 'hardlink' ? 'btn-primary' : ''"
                   :disabled="!scanned.allowed_modes.includes('hardlink')"
-                  @click="mode = 'hardlink'"
+                  @click="setMode('hardlink')"
                 >
                   硬链接
                 </button>
@@ -234,7 +252,7 @@
                   :class="mode === 'move' ? 'btn-primary' : ''"
                   :disabled="!scanned.allowed_modes.includes('move')"
                   :title="scanned.is_pt_protected ? 'PT 目录禁止移动' : ''"
-                  @click="mode = 'move'"
+                  @click="setMode('move')"
                 >
                   移动
                 </button>
@@ -242,7 +260,7 @@
                   type="button"
                   class="btn btn-sm"
                   :class="mode === 'copy' ? 'btn-primary' : ''"
-                  @click="mode = 'copy'"
+                  @click="setMode('copy')"
                 >
                   复制
                 </button>
@@ -255,6 +273,21 @@
             <span>
               写入音轨标签与封面
               <span v-if="mode === 'hardlink' || scanned.has_hardlinks" class="muted">（含硬链接，自动跳过以保种）</span>
+            </span>
+          </label>
+
+          <label class="checkbox-row mt-2 small">
+            <input
+              type="checkbox"
+              v-model="transcodeMp3"
+              :disabled="mode === 'hardlink' || scanned.ffmpeg_available === false"
+            />
+            <span>
+              非 MP3 转为 MP3
+              <span v-if="mode === 'hardlink'" class="muted">（硬链接不可转码，请切复制/移动）</span>
+              <span v-else-if="scanned.ffmpeg_available === false" class="muted">（未检测到 ffmpeg）</span>
+              <span v-else-if="selectedNonMp3Count > 0" class="muted">（待转 {{ selectedNonMp3Count }} 集，已是 MP3 自动跳过）</span>
+              <span v-else class="muted">（所选全部已是 MP3）</span>
             </span>
           </label>
         </div>
@@ -316,6 +349,9 @@
             <div><strong>书名：</strong>{{ meta.title }}</div>
             <div v-if="meta.narrator"><strong>演播：</strong>{{ meta.narrator }}</div>
             <div><strong>方式：</strong>{{ modeLabel(mode) }} · 共 {{ selectedFiles.length }} 集</div>
+            <div v-if="transcodeMp3 && selectedNonMp3Count > 0">
+              <strong>转码：</strong>将 {{ selectedNonMp3Count }} 个非 MP3 文件转为 MP3（后台异步执行）
+            </div>
             <div v-if="mode === 'move'" class="muted">原目录音频将被移走至听书目录。</div>
           </div>
           <div class="btn-row mt-4" style="justify-content:flex-end">
@@ -336,7 +372,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, formatBytes, showToast, sourceLabel } from '../api/client'
 
@@ -352,6 +388,8 @@ const executing = ref(false)
 const browseData = ref({ current_rel: '', parent_rel: null, entries: [], shortcuts: [] })
 const scanned = ref(null)
 const execResult = ref(null)
+const activeJob = ref(null)
+let jobTimer = null
 const confirmModal = reactive({
   open: false,
   isOverwrite: false,
@@ -362,6 +400,7 @@ const matchKeyword = ref('')
 const matchCandidates = ref([])
 const mode = ref('hardlink')
 const embedTags = ref(false)
+const transcodeMp3 = ref(false)
 
 const meta = reactive({
   title: '',
@@ -376,6 +415,17 @@ const meta = reactive({
 })
 
 const selectedFiles = computed(() => (scanned.value?.files || []).filter((f) => f.selected))
+const selectedNonMp3Count = computed(
+  () => selectedFiles.value.filter((f) => String(f.ext || '').toLowerCase() !== '.mp3').length
+)
+
+function setMode(m) {
+  mode.value = m
+  if (m === 'hardlink') {
+    transcodeMp3.value = false
+    embedTags.value = false
+  }
+}
 
 function modeLabel(m) {
   return ({ hardlink: '硬链接', move: '移动', copy: '复制', inplace: '原地覆盖整理' })[m] || m
@@ -410,6 +460,7 @@ async function scanFolder(relPath) {
     scanned.value = res
     mode.value = res.default_mode || 'hardlink'
     embedTags.value = mode.value !== 'hardlink' && !res.has_hardlinks
+    transcodeMp3.value = false
     Object.assign(meta, {
       title: res.guessed_title || res.folder_name || '',
       narrator: res.guessed_narrator || '',
@@ -503,11 +554,42 @@ function openConfirmModal(forceOverwrite = false, customWarning = '') {
   confirmModal.open = true
 }
 
+function stopJobPoll() {
+  if (jobTimer) {
+    window.clearInterval(jobTimer)
+    jobTimer = null
+  }
+}
+
+function startJobPoll(jobId) {
+  stopJobPoll()
+  const pollOnce = async () => {
+    try {
+      const j = await api.get(`/api/scraper/jobs/${encodeURIComponent(jobId)}`)
+      activeJob.value = j
+      if (j.status === 'done') {
+        stopJobPoll()
+        execResult.value = j.result
+        const tcTip = j.result?.transcoded_count ? `，转码 MP3 ${j.result.transcoded_count} 集` : ''
+        showToast(`整理完成：${j.result?.target_folder}（${j.result?.processed_count} 集${tcTip}）`, 'ok')
+        await browse(browseData.value.current_rel)
+      } else if (j.status === 'failed') {
+        stopJobPoll()
+        showToast(`整理失败：${j.error || '未知错误'}`, 'err')
+      }
+    } catch (e) {
+      stopJobPoll()
+    }
+  }
+  pollOnce()
+  jobTimer = window.setInterval(pollOnce, 1200)
+}
+
 async function executeScrape(overwrite = false) {
   if (!scanned.value || !selectedFiles.value.length) return
   executing.value = true
   try {
-    const res = await api.post('/api/scraper/execute', {
+    const job = await api.post('/api/scraper/jobs', {
       source_rel: scanned.value.source_rel,
       mode: mode.value,
       title: meta.title.trim(),
@@ -525,15 +607,16 @@ async function executeScrape(overwrite = false) {
       })),
       embed_tags: (mode.value === 'hardlink' || scanned.value.has_hardlinks) ? false : embedTags.value,
       overwrite: Boolean(overwrite),
+      transcode_mp3: mode.value === 'hardlink' ? false : Boolean(transcodeMp3.value),
     })
     confirmModal.open = false
-    execResult.value = res
+    execResult.value = null
+    activeJob.value = job
     scanned.value = null
     if (route.query.path) {
       router.replace({ path: '/scraper' })
     }
-    showToast(`刮削整理完成：${res.target_folder}（${res.processed_count} 集）`, 'ok')
-    await browse(browseData.value.current_rel)
+    startJobPoll(job.job_id)
   } catch (e) {
     if (!overwrite && e.status === 409) {
       openConfirmModal(true, `${e.message}。继续执行将覆盖原有刮削数据，是否确认重新刮削？`)
@@ -548,9 +631,21 @@ async function executeScrape(overwrite = false) {
 
 onMounted(async () => {
   await browse('')
+  try {
+    const jr = await api.get('/api/scraper/jobs')
+    const running = (jr.jobs || []).find((j) => j.status === 'running')
+    if (running) {
+      activeJob.value = running
+      startJobPoll(running.job_id)
+    }
+  } catch {
+    // ignore
+  }
   const initPath = typeof route.query.path === 'string' ? route.query.path.trim() : ''
   if (initPath) {
     await scanFolder(initPath)
   }
 })
+
+onUnmounted(stopJobPoll)
 </script>

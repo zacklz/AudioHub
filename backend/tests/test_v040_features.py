@@ -753,4 +753,96 @@ def test_scraper_inplace_rescrape_requires_overwrite_confirm_and_syncs_manifest(
         assert mf_after and mf_after["episodes"][0]["file"].startswith("0001 - ")
 
 
+def test_scraper_transcode_mp3_and_async_jobs(tmp_env):
+    import time
+    from app.engine.scraper import execute_scrape_organize
+
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
+
+    src_dir = pg.media_root / "待转码书"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    (src_dir / "01_第一集.m4a").write_bytes(b"m4a-data" * 512)
+    (src_dir / "02_第二集.mp3").write_bytes(b"mp3-data" * 512)
+
+    # 1. Hardlink + transcode_mp3 must be rejected (cannot hardlink & transcode)
+    with pytest.raises(ValueError):
+        execute_scrape_organize(
+            path_guard=pg,
+            db=db,
+            settings=cfg.get_settings(),
+            source_rel="待转码书",
+            mode="hardlink",
+            title="转码测试",
+            selected_files=[{"rel_path": "01_第一集.m4a", "title": "第一集"}],
+            transcode_mp3=True,
+        )
+
+    # 2. Copy + transcode_mp3 converts only non-MP3 (.m4a -> .mp3) and skips .mp3
+    converted_inputs: List[str] = []
+
+    def fake_tc(path: str, *, max_kbps: int = 320, enable_transcode: bool = True):
+        converted_inputs.append(Path(path).name)
+        dst = Path(path).with_suffix(".mp3")
+        dst.write_bytes(b"converted-mp3" * 256)
+        Path(path).unlink()
+        return TranscodeResult(final_path=str(dst), file_size=dst.stat().st_size, duration_sec=300.0, transcoded=True)
+
+    progress_events: List[Tuple[int, int]] = []
+    res = execute_scrape_organize(
+        path_guard=pg,
+        db=db,
+        settings=cfg.get_settings(),
+        source_rel="待转码书",
+        mode="copy",
+        title="转码测试",
+        narrator="演播甲",
+        selected_files=[
+            {"rel_path": "01_第一集.m4a", "title": "第一集"},
+            {"rel_path": "02_第二集.mp3", "title": "第二集"},
+        ],
+        transcode_mp3=True,
+        transcode_fn=fake_tc,
+        progress_cb=lambda d, t, fn: progress_events.append((d, t)),
+    )
+    assert res["processed_count"] == 2
+    assert res["transcoded_count"] == 1
+    assert len(converted_inputs) == 1 and converted_inputs[0].endswith(".m4a")
+    assert progress_events == [(1, 2), (2, 2)]
+    out_dir = pg.library_root / "转码测试 - 演播甲"
+    assert (out_dir / "0001 - 第一集.mp3").is_file()
+    assert (out_dir / "0002 - 第二集.mp3").is_file()
+
+    # 3. Async /api/scraper/jobs enforces synchronous 409 preflight & completes cleanly when overwrite=True
+    container = AppContainer(
+        config=cfg,
+        adapters={"xima": GrowableSource("xima"), "qqvip": GrowableSource("qqvip"), "kw": GrowableSource("kw")},
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+    with TestClient(create_app(container)) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        job_payload = {
+            "source_rel": "待转码书",
+            "mode": "copy",
+            "title": "转码测试",
+            "narrator": "演播甲",
+            "selected_files": [{"rel_path": "02_第二集.mp3", "title": "第二集"}],
+            "transcode_mp3": False,
+        }
+        assert client.post("/api/scraper/jobs", json=job_payload).status_code == 409
+        r_job = client.post("/api/scraper/jobs", json={**job_payload, "overwrite": True})
+        assert r_job.status_code == 200
+        jid = r_job.json()["job_id"]
+        final_j = {}
+        for _ in range(60):
+            final_j = client.get(f"/api/scraper/jobs/{jid}").json()
+            if final_j["status"] in ("done", "failed"):
+                break
+            time.sleep(0.05)
+        assert final_j["status"] == "done"
+        assert final_j["result"]["processed_count"] == 1
+
+
+
 

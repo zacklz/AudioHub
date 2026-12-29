@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import threading
+import time
+import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -8,9 +11,28 @@ from pydantic import BaseModel, Field
 from app.api.deps import get_container, require_auth
 from app.engine.naming import clean_book_title, extract_author_hint
 from app.engine.path_guard import PathSecurityError
-from app.engine.scraper import browse_media_dir, execute_scrape_organize, scan_source_dir
+from app.engine.scraper import (
+    browse_media_dir,
+    execute_scrape_organize,
+    preflight_scrape_organize,
+    scan_source_dir,
+)
 
 router = APIRouter(prefix="/api/scraper", tags=["scraper"], dependencies=[Depends(require_auth)])
+
+_JOBS_LOCK = threading.RLock()
+_SCRAPE_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+def _prune_old_jobs() -> None:
+    now = time.time()
+    stale = [
+        jid
+        for jid, j in _SCRAPE_JOBS.items()
+        if j.get("status") != "running" and (now - float(j.get("updated_ts") or 0)) > 3600
+    ]
+    for jid in stale:
+        _SCRAPE_JOBS.pop(jid, None)
 
 
 class ScanSourceRequest(BaseModel):
@@ -39,6 +61,7 @@ class ExecuteScrapeRequest(BaseModel):
     embed_tags: bool = False
     target_folder_override: str = ""
     overwrite: bool = False
+    transcode_mp3: bool = False
 
 
 @router.get("/browse")
@@ -140,6 +163,7 @@ def api_execute(body: ExecuteScrapeRequest, request: Request) -> Dict[str, Any]:
             embed_tags=body.embed_tags,
             target_folder_override=body.target_folder_override,
             overwrite=body.overwrite,
+            transcode_mp3=body.transcode_mp3,
         )
     except PathSecurityError as ex:
         raise HTTPException(status_code=403, detail=str(ex))
@@ -149,3 +173,123 @@ def api_execute(body: ExecuteScrapeRequest, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(ex))
     except (ValueError, RuntimeError) as ex:
         raise HTTPException(status_code=400, detail=str(ex))
+
+
+@router.post("/jobs")
+def api_start_scrape_job(body: ExecuteScrapeRequest, request: Request) -> Dict[str, Any]:
+    """Start an async scrape/transcode job after synchronous preflight validation."""
+    container = get_container(request)
+    settings = container.config.get_settings()
+    try:
+        pre = preflight_scrape_organize(
+            path_guard=container.path_guard,
+            db=container.db,
+            settings=settings,
+            source_rel=body.source_rel,
+            mode=body.mode,
+            title=body.title,
+            narrator=body.narrator,
+            author=body.author,
+            pub_year=body.pub_year,
+            intro=body.intro,
+            source=body.source,
+            album_id=body.album_id,
+            selected_files=body.selected_files,
+            target_folder_override=body.target_folder_override,
+            overwrite=body.overwrite,
+            transcode_mp3=body.transcode_mp3,
+        )
+    except PathSecurityError as ex:
+        raise HTTPException(status_code=403, detail=str(ex))
+    except FileExistsError as ex:
+        raise HTTPException(status_code=409, detail=str(ex))
+    except FileNotFoundError as ex:
+        raise HTTPException(status_code=404, detail=str(ex))
+    except (ValueError, RuntimeError) as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+
+    job_id = uuid.uuid4().hex[:12]
+    total = len(pre["resolved_items"])
+    now = time.time()
+    job: Dict[str, Any] = {
+        "job_id": job_id,
+        "status": "running",
+        "title": pre["book_title"],
+        "mode": pre["mode"],
+        "transcode_mp3": bool(body.transcode_mp3),
+        "done": 0,
+        "total": total,
+        "current_file": "",
+        "result": None,
+        "error": None,
+        "created_ts": now,
+        "updated_ts": now,
+    }
+    with _JOBS_LOCK:
+        _prune_old_jobs()
+        _SCRAPE_JOBS[job_id] = job
+
+    def _on_progress(done: int, tot: int, fname: str) -> None:
+        with _JOBS_LOCK:
+            if job_id in _SCRAPE_JOBS:
+                _SCRAPE_JOBS[job_id]["done"] = done
+                _SCRAPE_JOBS[job_id]["total"] = tot
+                _SCRAPE_JOBS[job_id]["current_file"] = fname
+                _SCRAPE_JOBS[job_id]["updated_ts"] = time.time()
+
+    def _worker() -> None:
+        try:
+            res = execute_scrape_organize(
+                path_guard=container.path_guard,
+                db=container.db,
+                settings=settings,
+                source_rel=body.source_rel,
+                mode=body.mode,
+                title=body.title,
+                narrator=body.narrator,
+                author=body.author,
+                pub_year=body.pub_year,
+                intro=body.intro,
+                cover_url=body.cover_url,
+                tags=body.tags,
+                source=body.source,
+                album_id=body.album_id,
+                selected_files=body.selected_files,
+                embed_tags=body.embed_tags,
+                target_folder_override=body.target_folder_override,
+                overwrite=body.overwrite,
+                transcode_mp3=body.transcode_mp3,
+                progress_cb=_on_progress,
+            )
+            with _JOBS_LOCK:
+                if job_id in _SCRAPE_JOBS:
+                    _SCRAPE_JOBS[job_id]["status"] = "done"
+                    _SCRAPE_JOBS[job_id]["done"] = res.get("processed_count", total)
+                    _SCRAPE_JOBS[job_id]["result"] = res
+                    _SCRAPE_JOBS[job_id]["updated_ts"] = time.time()
+        except Exception as ex:
+            with _JOBS_LOCK:
+                if job_id in _SCRAPE_JOBS:
+                    _SCRAPE_JOBS[job_id]["status"] = "failed"
+                    _SCRAPE_JOBS[job_id]["error"] = str(ex)
+                    _SCRAPE_JOBS[job_id]["updated_ts"] = time.time()
+
+    threading.Thread(target=_worker, name=f"scrape-job-{job_id}", daemon=True).start()
+    return dict(job)
+
+
+@router.get("/jobs")
+def api_list_scrape_jobs() -> Dict[str, Any]:
+    with _JOBS_LOCK:
+        _prune_old_jobs()
+        jobs = sorted(_SCRAPE_JOBS.values(), key=lambda j: float(j.get("created_ts") or 0), reverse=True)
+        return {"jobs": [dict(j) for j in jobs[:20]]}
+
+
+@router.get("/jobs/{job_id}")
+def api_get_scrape_job(job_id: str) -> Dict[str, Any]:
+    with _JOBS_LOCK:
+        job = _SCRAPE_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="整理任务不存在")
+        return dict(job)
