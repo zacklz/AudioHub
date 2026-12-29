@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.adapters.base import (
@@ -55,6 +56,7 @@ class XimalayaAdapter(SourceAdapter):
         self._qr_sessions: Dict[str, Dict[str, Any]] = {}
         self._free_lock = threading.Lock()
         self._free_cache: Dict[str, Tuple[float, TrackDownloadInfo]] = {}
+        self._last_user_extra: Dict[str, Any] = {}
 
     def _get_cookie(self) -> str:
         return str((self.config.get_secrets().get("ximalaya") or {}).get("cookie") or "").strip()
@@ -251,8 +253,80 @@ class XimalayaAdapter(SourceAdapter):
             album_title = ""
         return album_title, out
 
+    @staticmethod
+    def _format_ts_date(raw: Any) -> str:
+        if raw in (None, "", 0, "0"):
+            return ""
+        if isinstance(raw, (int, float)):
+            ts = float(raw)
+        else:
+            text = str(raw).strip()
+            if not text:
+                return ""
+            if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+                return text[:10]
+            try:
+                ts = float(text)
+            except ValueError:
+                return ""
+        if ts <= 0:
+            return ""
+        if ts > 1e11:
+            ts = ts / 1000.0
+        try:
+            sh_tz = timezone(timedelta(hours=8))
+            return datetime.fromtimestamp(ts, tz=sh_tz).strftime("%Y-%m-%d")
+        except (OSError, OverflowError, ValueError):
+            return ""
+
+    @classmethod
+    def _parse_user_vip_info(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        nickname = str(data.get("nickname") or data.get("nickName") or "").strip()
+        uid = str(data.get("uid") or "").strip()
+        raw_svip = bool(data.get("isSvip") or data.get("isMasterVip") or data.get("svip"))
+        raw_vip = data.get("isVip")
+        if raw_vip is None and "isPaidVip" in data:
+            raw_vip = data.get("isPaidVip")
+        raw_type = data.get("vipType") or data.get("vipTypeName") or data.get("vipName") or ""
+        raw_level = data.get("vipLevel") or data.get("level")
+        vip_level = int(raw_level) if str(raw_level or "").isdigit() and int(raw_level) > 0 else None
+        expire_raw = (
+            data.get("svipExpireTime")
+            or data.get("vipExpireTime")
+            or data.get("vipEndTime")
+            or data.get("expireTime")
+        )
+        vip_expire_at = cls._format_ts_date(expire_raw)
+
+        is_vip: Optional[bool] = None
+        vip_type = ""
+        type_str = str(raw_type).strip()
+        type_low = type_str.lower()
+
+        if raw_svip or type_low in ("svip", "2") or "svip" in type_low or "大师" in type_str:
+            is_vip = True
+            vip_type = type_str if (type_str and not type_str.isdigit() and len(type_str) > 1) else "喜马 SVIP"
+        elif raw_vip is True or raw_vip == 1 or (isinstance(raw_type, int) and raw_type > 0):
+            is_vip = True
+            vip_type = type_str if (type_str and not type_str.isdigit() and len(type_str) > 1) else "喜马 VIP"
+        elif raw_vip is False or raw_vip == 0 or nickname or uid:
+            is_vip = False
+            vip_type = "普通用户"
+
+        return {
+            "nickname": nickname,
+            "is_vip": is_vip,
+            "vip_type": vip_type,
+            "vip_level": vip_level,
+            "vip_expire_at": vip_expire_at,
+            "vip_tags": [],
+        }
+
     def _is_cookie_alive(self) -> bool:
-        """Check via /revision/main/getCurrentUser whether 1&_token is still valid (distinguishes auth expiry from rate limit)."""
+        """Check via /revision/main/getCurrentUser whether 1&_token is still valid and extract user/VIP info."""
+        self._last_user_extra = {}
         if not self._get_cookie():
             return False
         try:
@@ -263,7 +337,28 @@ class XimalayaAdapter(SourceAdapter):
             )
             if body.get("ret") == 401 or body.get("isNeedLogin") is True:
                 return False
-            return body.get("ret") in (0, 200)
+            if body.get("ret") in (0, 200):
+                extra = self._parse_user_vip_info(body.get("data") or {})
+                if extra.get("is_vip") and not extra.get("vip_expire_at"):
+                    try:
+                        info2 = legacy.http_get_json(
+                            "https://www.ximalaya.com/revision/my/getCurrentUserInfo",
+                            self._auth_headers(),
+                            timeout=8,
+                        )
+                        if info2.get("ret") in (0, 200) and isinstance(info2.get("data"), dict):
+                            extra2 = self._parse_user_vip_info(info2["data"])
+                            if extra2.get("vip_expire_at"):
+                                extra["vip_expire_at"] = extra2["vip_expire_at"]
+                            if extra2.get("vip_type") and extra2.get("vip_type") != "普通用户":
+                                extra["vip_type"] = extra2["vip_type"]
+                            if extra2.get("vip_level") and not extra.get("vip_level"):
+                                extra["vip_level"] = extra2["vip_level"]
+                    except Exception:
+                        pass
+                self._last_user_extra = extra
+                return True
+            return False
         except Exception:
             # Conservative fallback: treat network error as transient rather than invalidating token
             return True
@@ -495,15 +590,21 @@ class XimalayaAdapter(SourceAdapter):
                 status="unconfigured",
                 message="尚未扫码登录喜马拉雅（搜索可用，VIP/付费集下载需扫码）",
             )
+        self._last_user_extra = {}
         if not self._is_cookie_alive():
             return AccountHealth(
                 source=self.name,
                 status="expired",
                 message="喜马拉雅登录态已过期或未登录：请重新扫码登录",
             )
+        extra = dict(self._last_user_extra)
         try:
             self.track_url(XIMA_VIP_TEST_TRACK_ID)
-            return AccountHealth(source=self.name, status="ok", message="登录态有效")
+            if extra.get("is_vip") is not True:
+                extra["is_vip"] = True
+                if not extra.get("vip_type") or extra.get("vip_type") == "普通用户":
+                    extra["vip_type"] = "喜马 VIP"
+            return AccountHealth(source=self.name, status="ok", message="登录态有效", extra=extra)
         except LoginExpired as ex:
             return AccountHealth(source=self.name, status="expired", message=str(ex))
         except RiskSignalError as ex:
@@ -511,9 +612,17 @@ class XimalayaAdapter(SourceAdapter):
                 source=self.name,
                 status="risk_limited",
                 message=f"登录态有效，但接口正处风控冷却中（无需重复扫码，等待冷却恢复即可）：{ex}",
+                extra=extra,
             )
         except Exception as ex:
-            return AccountHealth(source=self.name, status="expired", message=f"校验失败：{ex}")
+            if extra.get("is_vip") is False:
+                return AccountHealth(
+                    source=self.name,
+                    status="ok",
+                    message="登录态有效（当前为普通用户，VIP 集需开通会员）",
+                    extra=extra,
+                )
+            return AccountHealth(source=self.name, status="expired", message=f"校验失败：{ex}", extra=extra)
 
     # ---------------------------- QR Login ----------------------------
 

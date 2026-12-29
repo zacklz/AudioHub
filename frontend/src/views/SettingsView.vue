@@ -73,7 +73,19 @@
         <div class="field">
           <label>连载续更每日检查时间（10~23 时）</label>
           <input v-model.number="settings.subscription_check_hour" type="number" min="10" max="23" class="input" />
-          <div class="field-hint">默认每天 10:15 检查全部已订阅连载（避开上午 10 点前）</div>
+          <div class="field-hint">默认每天 10:15 检查全部已订阅连载</div>
+        </div>
+        <div class="field">
+          <label>账号健康自动监测周期</label>
+          <select v-model.number="settings.account_health_check_hours" class="select">
+            <option :value="0">关闭</option>
+            <option :value="1">每 1 小时</option>
+            <option :value="3">每 3 小时</option>
+            <option :value="6">每 6 小时（默认）</option>
+            <option :value="12">每 12 小时</option>
+            <option :value="24">每 24 小时</option>
+          </select>
+          <div class="field-hint">检测到失效或异常时自动走推送通知（12h 内同源不重复刷屏）</div>
         </div>
       </div>
       <div class="mt-3" style="display:flex;flex-direction:column;gap:8px">
@@ -365,6 +377,7 @@ const settings = reactive({
   folder_template: '{title} - {narrator}',
   default_risk_profile: 'conservative',
   subscription_check_hour: 10,
+  account_health_check_hours: 6,
   global_max_concurrency: 2,
   allow_same_source_concurrency: false,
   qq_daily_limit: 1500,

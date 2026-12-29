@@ -51,6 +51,8 @@ def _format_event_text(event_type: str, payload: Dict[str, Any]) -> Tuple[str, s
         "task.failed": "下载任务失败",
         "task.paused": "下载任务已暂停",
         "account.expired": "账号登录态失效",
+        "account.unhealthy": "账号状态异常",
+        "account.recovered": "账号状态已恢复",
         "subscription.new_episodes": "连载发现新集",
         "pt.completed": "PT 下载完成",
         "disk.low_space": "磁盘空间不足",

@@ -44,6 +44,7 @@ class TaskScheduler:
         self._bg_scheduler = BackgroundScheduler(timezone=SH_TZ)
         self._started = False
         self._last_disk_alert_ts: float = 0.0
+        self._last_health_alert_ts: Dict[str, float] = {}
 
     def _global_limit(self) -> int:
         val = int(self.config.get_settings().get("global_max_concurrency") or 2)
@@ -85,8 +86,110 @@ class TaskScheduler:
                 replace_existing=True,
             )
             self._schedule_subscriptions_job()
+            self._schedule_health_check_job()
             self._bg_scheduler.start()
         self.recover_running_tasks()
+
+    def _schedule_health_check_job(self) -> None:
+        raw_h = self.config.get_settings().get("account_health_check_hours")
+        hours = 6 if raw_h is None else max(0, min(168, int(raw_h)))
+        if hours <= 0:
+            if self._bg_scheduler.get_job("account_health_check"):
+                self._bg_scheduler.remove_job("account_health_check")
+            return
+        self._bg_scheduler.add_job(
+            self.check_accounts_health,
+            "interval",
+            hours=hours,
+            id="account_health_check",
+            replace_existing=True,
+        )
+
+    def reschedule_health_check(self) -> None:
+        with self._lock:
+            if self._bg_scheduler.running:
+                self._schedule_health_check_job()
+
+    def check_accounts_health(
+        self,
+        *,
+        force_notify: bool = False,
+        now_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Run periodic health checks across all sources and emit push alerts on unhealthy status."""
+        now = time.time() if now_ts is None else float(now_ts)
+        prev_map = self.db.get_all_account_health()
+        results: List[Dict[str, Any]] = []
+        alerts_sent = 0
+        healthy_statuses = {"ok", "anonymous_ok"}
+        unhealthy_statuses = {"expired", "risk_limited", "error"}
+
+        for name, adapter in self.adapters.items():
+            prev_status = str((prev_map.get(name) or {}).get("status") or "unknown")
+            extra: Dict[str, Any] = {}
+            try:
+                h = adapter.account_status()
+                new_status = str(h.status or "unknown")
+                msg = str(h.message or "")
+                extra = h.extra if isinstance(h.extra, dict) else {}
+            except Exception as ex:
+                new_status = "error"
+                msg = f"健康检测异常：{ex}"
+
+            self.db.set_account_health(name, new_status, msg, extra=extra)
+            notified = False
+
+            if new_status in unhealthy_statuses:
+                last_alert = self._last_health_alert_ts.get(name, 0.0)
+                transitioned = prev_status not in unhealthy_statuses
+                cooldown_elapsed = (now - last_alert) >= 12 * 3600
+                if force_notify or transitioned or cooldown_elapsed:
+                    self._last_health_alert_ts[name] = now
+                    ev_type = "account.expired" if new_status == "expired" else "account.unhealthy"
+                    sev = "error" if new_status == "expired" else "warning"
+                    if self.runner.notifier:
+                        self.runner.notifier.emit_event(
+                            ev_type,
+                            {"source": name, "status": new_status, "message": msg},
+                            severity=sev,
+                        )
+                    else:
+                        self.db.add_event(
+                            ev_type,
+                            {"source": name, "status": new_status, "message": msg},
+                            severity=sev,
+                            notify_status="skipped",
+                        )
+                    notified = True
+                    alerts_sent += 1
+            elif new_status in healthy_statuses and prev_status in unhealthy_statuses:
+                self._last_health_alert_ts.pop(name, None)
+                if self.runner.notifier:
+                    self.runner.notifier.emit_event(
+                        "account.recovered",
+                        {"source": name, "status": new_status, "message": msg or "账号状态已恢复正常"},
+                        severity="info",
+                    )
+                else:
+                    self.db.add_event(
+                        "account.recovered",
+                        {"source": name, "status": new_status, "message": msg or "账号状态已恢复正常"},
+                        severity="info",
+                        notify_status="skipped",
+                    )
+                notified = True
+
+            results.append(
+                {
+                    "source": name,
+                    "prev_status": prev_status,
+                    "status": new_status,
+                    "message": msg,
+                    "extra": extra,
+                    "notified": notified,
+                }
+            )
+        return {"checked": len(results), "alerts_sent": alerts_sent, "results": results}
 
     def _schedule_subscriptions_job(self) -> None:
         raw_hr = int(self.config.get_settings().get("subscription_check_hour") or 10)

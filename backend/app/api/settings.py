@@ -65,11 +65,23 @@ def update_settings(body: SettingsUpdateRequest, request: Request) -> Dict[str, 
                 raise HTTPException(status_code=400, detail="连载检查小时必须是整数（10~23）")
             patch_settings["subscription_check_hour"] = max(10, min(23, raw_hr))
             sub_hour_changed = True
+        health_hours_changed = False
+        if "account_health_check_hours" in patch_settings and patch_settings["account_health_check_hours"] is not None:
+            try:
+                raw_hh = int(patch_settings["account_health_check_hours"])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="账号健康监测周期必须是整数（0~168 小时）")
+            patch_settings["account_health_check_hours"] = max(0, min(168, raw_hh))
+            health_hours_changed = True
         container.config.update_settings(patch_settings)
         if sub_hour_changed:
             resched = getattr(container.scheduler, "reschedule_subscriptions", None)
             if callable(resched):
                 resched()
+        if health_hours_changed:
+            resched_h = getattr(container.scheduler, "reschedule_health_check", None)
+            if callable(resched_h):
+                resched_h()
         if new_qq_limit is not None:
             for t in container.db.list_tasks(limit=200):
                 if (

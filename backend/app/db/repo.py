@@ -41,6 +41,7 @@ class Database:
             self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.executescript(sql)
             self._migrate_books_columns()
+            self._migrate_account_health_columns()
             self._conn.commit()
 
     def _migrate_books_columns(self) -> None:
@@ -55,6 +56,11 @@ class Database:
         for col, col_def in migrations:
             if col not in existing:
                 self._conn.execute(f"ALTER TABLE books ADD COLUMN {col} {col_def}")
+
+    def _migrate_account_health_columns(self) -> None:
+        existing = {r["name"] for r in self._conn.execute("PRAGMA table_info(account_health)").fetchall()}
+        if "extra_json" not in existing:
+            self._conn.execute("ALTER TABLE account_health ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
 
     def close(self) -> None:
         with self._lock:
@@ -541,28 +547,54 @@ class Database:
 
     # ---------------------------- account_health ----------------------------
 
-    def set_account_health(self, source: str, status: str, message: str = "") -> Dict[str, Any]:
+    def set_account_health(
+        self,
+        source: str,
+        status: str,
+        message: str = "",
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         ts = now_iso()
+        safe_extra = redact_dict(extra or {}) if isinstance(extra, dict) else {}
+        extra_json = json.dumps(safe_extra, ensure_ascii=False)
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO account_health (source, status, message, checked_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO account_health (source, status, message, extra_json, checked_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source) DO UPDATE SET
                     status=excluded.status,
                     message=excluded.message,
+                    extra_json=excluded.extra_json,
                     checked_at=excluded.checked_at,
                     updated_at=excluded.updated_at
                 """,
-                (source, status, message, ts, ts),
+                (source, status, message, extra_json, ts, ts),
             )
             self._conn.commit()
-            return {"source": source, "status": status, "message": message, "checked_at": ts, "updated_at": ts}
+            return {
+                "source": source,
+                "status": status,
+                "message": message,
+                "extra": safe_extra,
+                "checked_at": ts,
+                "updated_at": ts,
+            }
 
     def get_all_account_health(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM account_health").fetchall()
-            return {r["source"]: dict(r) for r in rows}
+            out: Dict[str, Dict[str, Any]] = {}
+            for r in rows:
+                d = dict(r)
+                raw_extra = d.pop("extra_json", "{}")
+                try:
+                    parsed = json.loads(raw_extra or "{}")
+                    d["extra"] = parsed if isinstance(parsed, dict) else {}
+                except ValueError:
+                    d["extra"] = {}
+                out[r["source"]] = d
+            return out
 
     # ---------------------------- events ----------------------------
 

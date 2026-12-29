@@ -27,6 +27,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "trial_min_duration_sec": 180,
     "default_risk_profile": "conservative",
     "subscription_check_hour": 10,
+    "account_health_check_hours": 6,
     "notifications": {
         "wecom_app": {
             "enabled": False,

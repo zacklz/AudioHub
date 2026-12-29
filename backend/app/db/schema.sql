@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS account_health (
     source TEXT PRIMARY KEY,
     status TEXT NOT NULL,
     message TEXT NOT NULL DEFAULT '',
+    extra_json TEXT NOT NULL DEFAULT '{}',
     checked_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

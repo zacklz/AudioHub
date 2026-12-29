@@ -77,8 +77,8 @@
               <td class="small">{{ formatBytes(ent.size_bytes) }}</td>
               <td>
                 <span v-if="ent.is_library_root" class="badge badge-brand">正式听书库</span>
-                <span v-else-if="ent.is_pt_protected" class="badge badge-warn">PT 只读（可硬链/复制）</span>
-                <span v-else-if="ent.same_fs_as_library" class="badge badge-ok">同卷（支持硬链）</span>
+                <span v-else-if="ent.is_pt_protected" class="badge badge-warn">PT 只读</span>
+                <span v-else-if="ent.same_fs_as_library" class="badge badge-ok">同卷</span>
                 <span v-else class="badge badge-muted">跨卷</span>
               </td>
               <td style="white-space:nowrap">
@@ -182,9 +182,9 @@
           </div>
 
           <div class="field mt-2">
-            <label>封面图 URL（留空则优先沿用源目录 cover.jpg）</label>
+            <label>封面图 URL</label>
             <div style="display:flex;gap:8px;align-items:center">
-              <input v-model="meta.cover_url" class="input" placeholder="https://..." />
+              <input v-model="meta.cover_url" class="input" placeholder="留空则沿用源目录 cover.jpg" />
               <img
                 v-if="meta.cover_url"
                 :src="meta.cover_url"
@@ -195,12 +195,12 @@
           </div>
 
           <div class="field mt-2">
-            <label>简介（写入 description.txt 与 metadata.json）</label>
-            <textarea v-model="meta.intro" class="textarea" rows="3" placeholder="可选作品简介" />
+            <label>简介</label>
+            <textarea v-model="meta.intro" class="textarea" rows="3" placeholder="可选" />
           </div>
 
           <div class="field mt-3">
-            <label>整理入库方式</label>
+            <label>入库方式</label>
             <div class="btn-row">
               <button
                 type="button"
@@ -209,17 +209,17 @@
                 :disabled="!scanned.allowed_modes.includes('hardlink')"
                 @click="mode = 'hardlink'"
               >
-                硬链接（零额外空间 · 保种推荐）
+                硬链接
               </button>
               <button
                 type="button"
                 class="btn btn-sm"
                 :class="mode === 'move' ? 'btn-primary' : ''"
                 :disabled="!scanned.allowed_modes.includes('move')"
-                :title="scanned.is_pt_protected ? 'PT 目录受保种保护禁止移动' : ''"
+                :title="scanned.is_pt_protected ? 'PT 目录禁止移动' : ''"
                 @click="mode = 'move'"
               >
-                移动（直接移入库）
+                移动
               </button>
               <button
                 type="button"
@@ -227,27 +227,16 @@
                 :class="mode === 'copy' ? 'btn-primary' : ''"
                 @click="mode = 'copy'"
               >
-                复制（保留源文件）
+                复制
               </button>
-            </div>
-            <div class="field-hint mt-2">
-              <template v-if="mode === 'hardlink'">
-                硬链接与源目录共享同一份物理数据，不占双倍空间且不影响 PT 做种；为防止破坏源哈希，硬链接不会修改音频内嵌标签。
-              </template>
-              <template v-else-if="mode === 'move'">
-                源文件将被直接移动并重命名到正式听书库（原位置不再保留音频）。
-              </template>
-              <template v-else>
-                完整复制音频到正式听书库（占用双倍空间，源文件与库文件互不影响）。
-              </template>
             </div>
           </div>
 
           <label class="checkbox-row mt-2 small">
             <input type="checkbox" v-model="embedTags" :disabled="mode === 'hardlink'" />
             <span>
-              整理后写入音频 ID3/MP4 标签与封面
-              <span v-if="mode === 'hardlink'" class="muted">（硬链接模式已自动禁用以保护保种）</span>
+              写入音轨标签与封面
+              <span v-if="mode === 'hardlink'" class="muted">（硬链接不改源文件）</span>
             </span>
           </label>
         </div>

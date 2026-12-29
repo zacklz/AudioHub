@@ -461,3 +461,209 @@ def test_p3_abs_chapter_append_backs_up_and_never_rescans(tmp_path):
     assert posted["chapters"][0]["title"] == "旧第1章"
     assert posted["chapters"][1] == {"id": 1, "start": 300.0, "end": 720.5, "title": "第2集 新章"}
     assert posted["chapters"][2] == {"id": 2, "start": 720.5, "end": 920.5, "title": "第3集 标题"}
+
+
+def test_account_health_auto_check_alerts_dedup_and_recovery(tmp_env):
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
+
+    class FlipHealthSource(GrowableSource):
+        def __init__(self, name: str) -> None:
+            super().__init__(name=name)
+            self.cur_status = "ok"
+            self.cur_msg = "正常"
+
+        def account_status(self) -> AccountHealth:
+            return AccountHealth(self.name, self.cur_status, self.cur_msg)
+
+    xm = FlipHealthSource("xima")
+    qq = FlipHealthSource("qqvip")
+    kw = FlipHealthSource("kw")
+    kw.cur_status = "anonymous_ok"
+
+    container = AppContainer(
+        config=cfg,
+        adapters={"xima": xm, "qqvip": qq, "kw": kw},
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+
+    # 1. Initial healthy check -> no alerts
+    r0 = container.scheduler.check_accounts_health(now_ts=1000.0)
+    assert r0["alerts_sent"] == 0
+
+    # 2. xima transitions ok -> expired -> emits account.expired alert
+    xm.cur_status = "expired"
+    xm.cur_msg = "cookie 已失效"
+    r1 = container.scheduler.check_accounts_health(now_ts=2000.0)
+    assert r1["alerts_sent"] == 1
+    ev1 = db.list_events(limit=5, event_type="account.expired")
+    assert len(ev1) == 1
+    assert ev1[0]["payload"]["source"] == "xima"
+
+    # 3. Repeated check 1 hour later while still expired -> deduped (no spam!)
+    r2 = container.scheduler.check_accounts_health(now_ts=5600.0)
+    assert r2["alerts_sent"] == 0
+
+    # 4. 13 hours later still expired -> reminder alert fires
+    r3 = container.scheduler.check_accounts_health(now_ts=2000.0 + 13 * 3600)
+    assert r3["alerts_sent"] == 1
+
+    # 5. Recovery expired -> ok -> emits account.recovered
+    xm.cur_status = "ok"
+    xm.cur_msg = "已恢复"
+    r4 = container.scheduler.check_accounts_health(now_ts=2000.0 + 14 * 3600)
+    assert r4["alerts_sent"] == 0
+    ev_rec = db.list_events(limit=5, event_type="account.recovered")
+    assert len(ev_rec) == 1
+
+    # 6. Settings API clamps account_health_check_hours to [0, 168] and sources exposes it
+    with TestClient(create_app(container)) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        assert client.put("/api/settings", json={"settings": {"account_health_check_hours": 3}}).json()["settings"]["account_health_check_hours"] == 3
+        assert client.get("/api/sources").json()["health_check_hours"] == 3
+        assert client.put("/api/settings", json={"settings": {"account_health_check_hours": 999}}).json()["settings"]["account_health_check_hours"] == 168
+        assert client.put("/api/settings", json={"settings": {"account_health_check_hours": -5}}).json()["settings"]["account_health_check_hours"] == 0
+
+
+def test_qqvip_audiobook_search_prefers_st15_and_falls_back_to_st2(tmp_env):
+    cfg, _, _, _ = tmp_env
+    called_types: List[int] = []
+
+    def fake_musicu(body):
+        st = body["req"]["param"]["search_type"]
+        called_types.append(st)
+        if body["req"]["param"]["query"] == "青山" and st == 15:
+            return {
+                "req": {
+                    "data": {
+                        "body": {
+                            "album": {
+                                "list": [
+                                    {
+                                        "albumMID": "002Wzygm2S5YBb",
+                                        "albumName": "青山丨头陀渊演播｜多人有声剧",
+                                        "singerName": "头陀渊讲故事",
+                                        "song_count": 1400,
+                                        "publicTime": "2024-05-01",
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        if body["req"]["param"]["query"] == "纯音乐专辑" and st == 2:
+            return {
+                "req": {
+                    "data": {
+                        "body": {
+                            "album": {
+                                "list": [
+                                    {
+                                        "albumMID": "00fallback",
+                                        "albumName": "纯音乐专辑",
+                                        "singerName": "歌手A",
+                                        "song_count": 10,
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        return {"req": {"data": {"body": {"album": {"list": []}}}}}
+
+    qq = QqvipAdapter(cfg, musicu_fn=fake_musicu)
+    res1 = qq.search("青山")
+    assert len(res1) == 1
+    assert res1[0].id == "002Wzygm2S5YBb"
+    assert res1[0].episode_count == 1400
+    assert called_types == [15]
+
+    called_types.clear()
+    res2 = qq.search("纯音乐专辑")
+    assert len(res2) == 1
+    assert res2[0].id == "00fallback"
+    assert called_types == [15, 2]
+
+
+def test_account_vip_info_parsing_and_persistence(tmp_env, monkeypatch):
+    from app.adapters.legacy_audioget import audioget as legacy
+    from app.adapters.xima import XimalayaAdapter
+
+    cfg, db, _, _ = tmp_env
+    cfg.update_secrets(
+        {
+            "auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True},
+            "qqvip": {"musicid": "12345", "musickey": "Q_H_L_fake", "loginType": "1"},
+            "ximalaya": {"cookie": "1&_token=fake_token_val"},
+        }
+    )
+
+    def fake_qq_musicu(body):
+        return {
+            "req": {"code": 0, "data": {"info": {"nick": "小刘忙"}}},
+            "vip": {
+                "code": 0,
+                "data": {
+                    "svip": 1,
+                    "send": "2027-07-07",
+                    "identity": {
+                        "vip": 1,
+                        "level": 3,
+                        "overdate": "2027-07-07 11:37:18",
+                        "HugeVip": 1,
+                        "HugeVipEnd": "2027-07-07 11:37:18",
+                        "LMFlag": 1,
+                        "LMEnd": "2027-07-07 11:37:18",
+                    },
+                },
+            },
+        }
+
+    qq = QqvipAdapter(cfg, musicu_fn=fake_qq_musicu)
+    qh = qq.account_status()
+    assert qh.status == "ok"
+    assert qh.extra["nickname"] == "小刘忙"
+    assert qh.extra["is_vip"] is True
+    assert qh.extra["vip_type"] == "超级会员 SVIP"
+    assert qh.extra["vip_level"] == 3
+    assert qh.extra["vip_expire_at"] == "2027-07-07"
+    assert qh.extra["vip_tags"] == ["听书会员"]
+
+    # Ximalaya non-VIP logged-in account should stay ok & report 普通用户 instead of falsely expired
+    xm = XimalayaAdapter(cfg)
+    monkeypatch.setattr(
+        legacy,
+        "http_get_json",
+        lambda url, headers, timeout=15: {
+            "ret": 200,
+            "data": {"uid": 888, "nickname": "喜马测试号", "isVip": False},
+        },
+    )
+    monkeypatch.setattr(xm, "track_url", lambda tid, force_refresh=False: (_ for _ in ()).throw(RuntimeError("playUrlList 为空")))
+    xh = xm.account_status()
+    assert xh.status == "ok"
+    assert xh.extra["nickname"] == "喜马测试号"
+    assert xh.extra["is_vip"] is False
+    assert xh.extra["vip_type"] == "普通用户"
+
+    # Persist via check_accounts_health and read back via GET /api/sources
+    container = AppContainer(
+        config=cfg,
+        adapters={"xima": xm, "qqvip": qq, "kw": GrowableSource("kw")},
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+    with TestClient(create_app(container)) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        assert client.post("/api/sources/check-health").status_code == 200
+        sr = client.get("/api/sources").json()["sources"]
+        by_name = {s["name"]: s for s in sr}
+        assert by_name["qqvip"]["health"]["extra"]["vip_type"] == "超级会员 SVIP"
+        assert by_name["qqvip"]["health"]["extra"]["vip_expire_at"] == "2027-07-07"
+        assert by_name["xima"]["health"]["extra"]["nickname"] == "喜马测试号"
+        assert by_name["xima"]["health"]["extra"]["vip_type"] == "普通用户"
+
+

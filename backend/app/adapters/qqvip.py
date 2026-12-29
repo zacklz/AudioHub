@@ -112,7 +112,9 @@ class QqvipAdapter(SourceAdapter):
 
     # ---------------------------- Search (Direct, No Login Required) ----------------------------
 
-    def search(self, keyword: str, page: int = 1) -> List[AlbumSummary]:
+    def _search_by_type(
+        self, keyword: str, page: int, search_type: int, num_per_page: int = 20
+    ) -> List[AlbumSummary]:
         body = {
             "comm": {"ct": "19", "cv": "1859", "uin": "0"},
             "req": {
@@ -121,8 +123,8 @@ class QqvipAdapter(SourceAdapter):
                 "param": {
                     "query": keyword,
                     "page_num": int(page),
-                    "num_per_page": 20,
-                    "search_type": 2,
+                    "num_per_page": int(num_per_page),
+                    "search_type": int(search_type),
                     "grp": 1,
                 },
             },
@@ -150,6 +152,14 @@ class QqvipAdapter(SourceAdapter):
                     cover_url=cover,
                 )
             )
+        return out
+
+    def search(self, keyword: str, page: int = 1) -> List[AlbumSummary]:
+        # search_type=15 targets QQ Music audiobooks / long-audio albums;
+        # fall back to search_type=2 (music albums) only when st=15 returns nothing.
+        out = self._search_by_type(keyword, page=page, search_type=15)
+        if not out:
+            out = self._search_by_type(keyword, page=page, search_type=2)
         return out
 
     # ---------------------------- Episodes (Public, 1000/page) ----------------------------
@@ -477,6 +487,73 @@ class QqvipAdapter(SourceAdapter):
 
     # ---------------------------- Account Status & Credential Refresh ----------------------------
 
+    @staticmethod
+    def _date_only(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        return text.split(" ")[0][:10]
+
+    @classmethod
+    def _parse_vip_info(
+        cls,
+        uinfo_res: Dict[str, Any],
+        vip_res: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        info = ((uinfo_res.get("data") or {}).get("info") or {}) if isinstance(uinfo_res, dict) else {}
+        nick = str(info.get("nick") or "").strip()
+        vdata = (vip_res.get("data") or {}) if isinstance(vip_res, dict) and vip_res.get("code") == 0 else {}
+        ident = vdata.get("identity") or {}
+
+        is_vip: Optional[bool] = None
+        vip_type = ""
+        vip_expire_at = ""
+        vip_tags: List[str] = []
+        raw_level = ident.get("level")
+        vip_level: Optional[int] = int(raw_level) if str(raw_level or "").isdigit() and int(raw_level) > 0 else None
+
+        if vdata:
+            is_svip = bool(vdata.get("svip") == 1 or ident.get("HugeVip") == 1)
+            is_green = bool(ident.get("vip") == 1)
+            is_audio_vip = bool(ident.get("LMFlag") == 1)
+            is_pack = bool(ident.get("eight") == 1 or ident.get("twelve") == 1)
+            is_year = bool(ident.get("HugeYearFlag") == 1 or ident.get("yearflag") == 1)
+
+            if is_svip:
+                is_vip = True
+                vip_type = "年费超级会员 SVIP" if is_year else "超级会员 SVIP"
+                vip_expire_at = cls._date_only(
+                    ident.get("HugeVipEnd") or vdata.get("send") or ident.get("overdate")
+                )
+                if is_audio_vip:
+                    vip_tags.append("听书会员")
+            elif is_green:
+                is_vip = True
+                vip_type = "年费豪华绿钻" if is_year else "豪华绿钻"
+                vip_expire_at = cls._date_only(ident.get("overdate"))
+                if is_audio_vip:
+                    vip_tags.append("听书会员")
+            elif is_audio_vip:
+                is_vip = True
+                vip_type = "听书会员"
+                vip_expire_at = cls._date_only(ident.get("LMEnd"))
+            elif is_pack:
+                is_vip = True
+                vip_type = "付费音乐包"
+                vip_expire_at = cls._date_only(ident.get("twelveEnd") or ident.get("eightEnd"))
+            else:
+                is_vip = False
+                vip_type = "普通用户"
+
+        return {
+            "nickname": nick,
+            "is_vip": is_vip,
+            "vip_type": vip_type,
+            "vip_level": vip_level,
+            "vip_expire_at": vip_expire_at,
+            "vip_tags": vip_tags,
+        }
+
     def account_status(self) -> AccountHealth:
         try:
             cred = self._cred()
@@ -502,12 +579,23 @@ class QqvipAdapter(SourceAdapter):
                         "method": "GetLoginUserInfo",
                         "param": {},
                     },
+                    "vip": {
+                        "module": "VipLogin.VipLoginInter",
+                        "method": "vip_login_base",
+                        "param": {},
+                    },
                 }
             )
             req_res = r.get("req") or {}
             code = req_res.get("code")
             if code == 0:
-                return AccountHealth(source=self.name, status="ok", message="QQ音乐登录态有效")
+                extra = self._parse_vip_info(req_res, r.get("vip") or {})
+                return AccountHealth(
+                    source=self.name,
+                    status="ok",
+                    message="QQ音乐登录态有效",
+                    extra=extra,
+                )
             return AccountHealth(
                 source=self.name,
                 status="expired",

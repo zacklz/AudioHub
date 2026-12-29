@@ -20,9 +20,9 @@ def list_sources(request: Request, check: bool = Query(default=False)) -> Dict[s
     for name, adapter in container.adapters.items():
         if check:
             h = adapter.account_status()
-            db_h = container.db.set_account_health(name, h.status, h.message)
+            db_h = container.db.set_account_health(name, h.status, h.message, extra=h.extra)
         else:
-            db_h = db_health.get(name) or {"source": name, "status": "unknown", "message": "尚未检测"}
+            db_h = db_health.get(name) or {"source": name, "status": "unknown", "message": "尚未检测", "extra": {}}
         item: Dict[str, Any] = {
             "name": name,
             "display_name": adapter.display_name,
@@ -37,7 +37,15 @@ def list_sources(request: Request, check: bool = Query(default=False)) -> Dict[s
                 "daily_limit": qq_limit,
             }
         items.append(item)
-    return {"sources": items}
+    raw_hh = container.config.get_settings().get("account_health_check_hours")
+    health_check_hours = 6 if raw_hh is None else max(0, min(168, int(raw_hh)))
+    return {"sources": items, "health_check_hours": health_check_hours}
+
+
+@router.post("/check-health")
+def run_health_check_now(request: Request) -> Dict[str, Any]:
+    container = get_container(request)
+    return container.scheduler.check_accounts_health()
 
 
 @router.post("/xima/qr")
@@ -56,7 +64,7 @@ def poll_xima_qr(qr_id: str, request: Request) -> Dict[str, Any]:
     res = adapter.poll_qr(qr_id)
     if res.get("status") == "confirmed" and res.get("health"):
         h = res["health"]
-        container.db.set_account_health("xima", h.get("status", "ok"), h.get("message", ""))
+        container.db.set_account_health("xima", h.get("status", "ok"), h.get("message", ""), extra=h.get("extra"))
     return res
 
 
@@ -79,7 +87,7 @@ def poll_qqvip_qr(qr_id: str, request: Request) -> Dict[str, Any]:
     res = adapter.poll_qr(qr_id)
     if res.get("status") == "confirmed" and res.get("health"):
         h = res["health"]
-        container.db.set_account_health("qqvip", h.get("status", "ok"), h.get("message", ""))
+        container.db.set_account_health("qqvip", h.get("status", "ok"), h.get("message", ""), extra=h.get("extra"))
     return res
 
 
@@ -93,5 +101,5 @@ def refresh_qqvip(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"刷新失败：{ex}")
     if ok:
         h = adapter.account_status()
-        container.db.set_account_health("qqvip", h.status, h.message)
+        container.db.set_account_health("qqvip", h.status, h.message, extra=h.extra)
     return {"ok": ok, "message": msg}
