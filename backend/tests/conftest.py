@@ -20,7 +20,6 @@ def tmp_env(tmp_path: Path):
     cfg_dir = tmp_path / "config"
     data_dir = tmp_path / "data"
     media_root = tmp_path / "media"
-    (media_root / "听书下载暂存").mkdir(parents=True)
     (media_root / "听书").mkdir(parents=True)
     (media_root / "PT下载" / "有声书").mkdir(parents=True)
     cfg = AppConfig(config_dir=cfg_dir, data_dir=data_dir, media_root=media_root)

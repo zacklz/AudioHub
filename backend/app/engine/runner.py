@@ -861,23 +861,31 @@ class TaskRunner:
             missing = [e for e in manifest["episodes"] if not e.get("done")]
             final_status = "done" if not missing else ("partial" if done_cnt > 0 else "failed")
             final_output_dir = str(out_dir)
-            if final_status == "done" and auto_finalize and task.get("task_type") == "download":
+            if final_status == "done" and task.get("task_type") == "download":
                 try:
                     moved_dst = finalize_book_dir(self.path_guard, out_dir)
                     final_output_dir = str(moved_dst)
-                    self.db.upsert_book(
+                    existing_bk = self.db.get_book_by_dir(final_output_dir) or self.db.get_book_by_source_album(
+                        source, album_id
+                    )
+                    bk = self.db.upsert_book(
+                        book_id=existing_bk["id"] if existing_bk else None,
                         title=task.get("title") or manifest.get("title") or out_dir.name,
-                        narrator=task.get("narrator") or "",
+                        narrator=task.get("narrator") or (existing_bk.get("narrator") if existing_bk else "") or "",
                         source=source,
                         album_id=album_id,
                         library_dir=final_output_dir,
                         manifest_linked=True,
                         skip_indices=skip_indices,
                         naming_template=naming_template,
+                        is_subscribed=bool(existing_bk.get("is_subscribed")) if existing_bk else False,
                     )
-                    self._log(task_id, f"已自动入库至：{final_output_dir}")
+                    if bk:
+                        self.db.update_book(bk["id"], last_ep_count=max(done_cnt, total_cnt))
+                        self.db.update_task(task_id, book_id=bk["id"])
+                    self._log(task_id, f"已入库登记至：{final_output_dir}")
                 except Exception as fin_ex:
-                    self._log(task_id, f"自动入库未执行（文件仍保留在下载目录）：{fin_ex}", level="WARNING")
+                    self._log(task_id, f"书库登记未完成（文件仍保留在目录中）：{fin_ex}", level="WARNING")
             if final_status == "done" and task.get("task_type") == "incremental" and task.get("book_id"):
                 try:
                     self.db.update_book(str(task["book_id"]), last_ep_count=total_cnt)

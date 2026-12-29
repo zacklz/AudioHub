@@ -140,7 +140,10 @@ def _match_zone(
 
 def _annotate_local_status(container: Any, items: List[Dict[str, Any]]) -> None:
     lib_keys, lib_entries = _scan_zone_index(container.path_guard.library_root)
-    stg_keys, stg_entries = _scan_zone_index(container.path_guard.staging_root)
+    separate_staging = container.path_guard.staging_root != container.path_guard.library_root
+    stg_keys, stg_entries = (
+        _scan_zone_index(container.path_guard.staging_root) if separate_staging else (set(), [])
+    )
 
     dl_keys: Set[Tuple[str, str]] = set()
     dl_entries: List[Tuple[str, str, str]] = []
@@ -165,6 +168,13 @@ def _annotate_local_status(container: Any, items: List[Dict[str, Any]]) -> None:
         t_core = _clean_title_core(t_raw)
         narr = str(d.get("narrator") or "").strip().lower()
 
+        m_dl = _match_zone(src, aid, t_raw, t_core, narr, dl_keys, dl_entries)
+        if m_dl:
+            d["in_library"] = False
+            d["local_status"] = "downloading"
+            d["local_label"] = "下载中" if m_dl != "title_only" else "同名在途"
+            continue
+
         m_lib = _match_zone(src, aid, t_raw, t_core, narr, lib_keys, lib_entries)
         if m_lib:
             d["in_library"] = True
@@ -173,17 +183,12 @@ def _annotate_local_status(container: Any, items: List[Dict[str, Any]]) -> None:
             continue
 
         d["in_library"] = False
-        m_dl = _match_zone(src, aid, t_raw, t_core, narr, dl_keys, dl_entries)
-        if m_dl:
-            d["local_status"] = "downloading"
-            d["local_label"] = "下载中" if m_dl != "title_only" else "同名在途"
-            continue
-
-        m_stg = _match_zone(src, aid, t_raw, t_core, narr, stg_keys, stg_entries)
-        if m_stg:
-            d["local_status"] = "staging"
-            d["local_label"] = "已下载" if m_stg != "title_only" else "同名已下"
-            continue
+        if separate_staging:
+            m_stg = _match_zone(src, aid, t_raw, t_core, narr, stg_keys, stg_entries)
+            if m_stg:
+                d["local_status"] = "staging"
+                d["local_label"] = "已下载" if m_stg != "title_only" else "同名已下"
+                continue
 
         d["local_status"] = None
         d["local_label"] = ""

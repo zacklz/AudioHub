@@ -99,7 +99,6 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
     shortcuts: List[Dict[str, Any]] = []
     for label, p in (
         ("PT 有声书目录", path_guard.pt_root),
-        ("下载暂存目录", path_guard.staging_root),
         ("媒体根目录", path_guard.media_root),
     ):
         if p.is_dir():

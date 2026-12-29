@@ -414,10 +414,10 @@ def test_naming_template_single_retry_manifest_reset_and_auto_finalize(tmp_env):
     adapter = DummySource("kw", count=2)
     res = runner.run(task["id"], adapter)
     assert res["status"] == "done"
-    # Fix #4: auto_finalize moved folder from staging to library and used "{index:04d} - {title}"
+    # Unified download & library root: files are written directly into library_root and registered in books
     final_dir = pg.library_root / "命名测试 - 演播者A"
     assert final_dir.is_dir()
-    assert not out_dir.exists()
+    assert db.get_book_by_dir(str(final_dir)) is not None
     f1 = final_dir / "0001 - 第1集 标题.mp3"
     assert f1.is_file()
     old_bytes = f1.read_bytes()
@@ -967,13 +967,14 @@ def test_local_status_annotation_library_staging_and_downloading(tmp_env):
 
     (pg.library_root / "第九特区 - 头陀渊").mkdir(parents=True, exist_ok=True)
     (pg.staging_root / "凡人修仙传 - 桑梓").mkdir(parents=True, exist_ok=True)
+    (pg.staging_root / "王的女人谁敢动 - 一刀苏苏").mkdir(parents=True, exist_ok=True)
     db.create_task(
         task_type="download",
         source="xima",
         album_id="555",
         title="王的女人谁敢动｜爆笑古言",
         narrator="一刀苏苏",
-        output_dir=str(pg.staging_root / "王的女人谁敢动"),
+        output_dir=str(pg.staging_root / "王的女人谁敢动 - 一刀苏苏"),
         profile="conservative",
         params={},
         status="running",
@@ -1005,8 +1006,8 @@ def test_local_status_annotation_library_staging_and_downloading(tmp_env):
         assert by_id["102"]["local_label"] == "同名在库"
         assert by_id["103"]["in_library"] is False
         assert by_id["103"]["local_status"] is None
-        assert by_id["201"]["local_status"] == "staging"
-        assert by_id["201"]["local_label"] == "已下载"
+        assert by_id["201"]["local_status"] == "library"
+        assert by_id["201"]["local_label"] == "已在库"
         assert by_id["555"]["local_status"] == "downloading"
         assert by_id["555"]["local_label"] == "下载中"
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_container, require_auth
-from app.engine.library import finalize_book_dir
+from app.engine.library import AUDIO_EXTS, finalize_book_dir
 from app.engine.manifest import count_completed, load_manifest, save_manifest
 from app.engine.metadata import embed_audio_metadata, fetch_and_write_book_metadata
 from app.engine.naming import clean_book_title, clean_episode_title, render_episode_base, render_folder_name
@@ -64,11 +64,21 @@ def list_staging(request: Request) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = []
     if staging_root.exists():
         for entry in sorted(staging_root.iterdir()):
-            if not entry.is_dir():
+            if not entry.is_dir() or entry.name.startswith("."):
                 continue
             m = load_manifest(entry)
-            done_cnt, total_cnt = count_completed(m) if m else (0, 0)
-            size_bytes = sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
+            size_bytes = 0
+            audio_count = 0
+            for f in entry.rglob("*"):
+                if not f.is_file() or f.name.startswith("._"):
+                    continue
+                size_bytes += f.stat().st_size
+                if f.suffix.lower() in AUDIO_EXTS:
+                    audio_count += 1
+            if m:
+                done_cnt, total_cnt = count_completed(m)
+            else:
+                done_cnt, total_cnt = audio_count, audio_count
             items.append(
                 {
                     "name": entry.name,

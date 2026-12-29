@@ -139,34 +139,24 @@ def test_p0_security_hardening_and_risk_keyword_and_kw_stub(tmp_env, monkeypatch
         )
         _LOGIN_LIMITER.reset("testclient")
 
-        # 4. Retry on finalized library task is blocked (protects library files from deletion)
-        lib_book = pg.library_root / "已入库保护书 - 演播"
-        lib_book.mkdir(parents=True, exist_ok=True)
-        ep_f = lib_book / "0001 - 第一集.mp3"
+        # 4. Retry on PT task is blocked (403 protects seeding files from mutation/deletion)
+        pt_book = pg.pt_root / "PT保种保护书 - 演播"
+        pt_book.mkdir(parents=True, exist_ok=True)
+        ep_f = pt_book / "0001 - 第一集.mp3"
         ep_f.write_bytes(b"mp3" * 2048)
-        save_manifest(
-            lib_book,
-            {
-                "source": "xima",
-                "album_id": "100",
-                "title": "已入库保护书",
-                "total": 1,
-                "episodes": [{"id": "1", "index": 1, "title": "第一集", "file": ep_f.name, "size": ep_f.stat().st_size, "done": True}],
-            },
-        )
-        t_lib = db.create_task(
+        t_pt = db.create_task(
             task_type="download",
             source="xima",
             album_id="100",
-            title="已入库保护书",
+            title="PT保种保护书",
             narrator="演播",
-            output_dir=str(lib_book),
+            output_dir=str(pt_book),
             profile="conservative",
             params={},
             status="done",
         )
-        r_retry = client1.post(f"/api/tasks/{t_lib['id']}/retry", json={"episodes": [1]})
-        assert r_retry.status_code == 400
+        r_retry = client1.post(f"/api/tasks/{t_pt['id']}/retry", json={"episodes": [1]})
+        assert r_retry.status_code == 403
         assert ep_f.is_file()  # File untouched!
 
 
@@ -253,13 +243,14 @@ def test_p1_library_import_manual_finalize_and_subscription_incremental(tmp_env)
     with TestClient(create_app(container)) as client:
         assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
 
-        # 1. Import existing library (read-only, idempotent)
+        # 1. Import existing library (read-only, idempotent; both dirs live in unified /听书)
         imp = client.post("/api/books/import").json()
-        assert imp["scanned"] == 1
-        assert imp["imported"] == 1
-        book_id = imp["books"][0]["id"]
-        assert imp["books"][0]["source"] == "xima"
-        assert imp["books"][0]["album_id"] == "ALB_QS"
+        assert imp["scanned"] == 2
+        assert imp["imported"] == 2
+        qs_book = next(b for b in imp["books"] if b["album_id"] == "ALB_QS")
+        book_id = qs_book["id"]
+        assert qs_book["source"] == "xima"
+        assert qs_book["album_id"] == "ALB_QS"
 
         # Enable subscription & check for updates -> enqueues in-place incremental task
         assert client.patch(f"/api/books/{book_id}", json={"is_subscribed": True}).status_code == 200
@@ -283,11 +274,11 @@ def test_p1_library_import_manual_finalize_and_subscription_incremental(tmp_env)
         m_after = load_manifest(lib_dir)
         assert m_after and m_after["total"] == 3
 
-        # 2. Manual finalize from staging -> library
+        # 2. Manual finalize is idempotent in unified /听书 root and registers in books table
         fin = client.post("/api/downloads/手动入库书 - 演播/finalize")
         assert fin.status_code == 200
         assert (pg.library_root / "手动入库书 - 演播" / "0001 - 第一集.mp3").is_file()
-        assert not stg_dir.exists()
+        assert db.get_book_by_dir(str(pg.library_root / "手动入库书 - 演播")) is not None
 
 
 def test_local_scraper_hardlink_move_copy_and_pt_protection(tmp_env):

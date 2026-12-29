@@ -2,17 +2,17 @@
   <div>
     <div class="page-header">
       <div>
-        <h1 class="page-title">下载暂存</h1>
-        <p class="page-subtitle">下载中及待入库的暂存目录 · 已入库书籍请在「书库与续更」查看</p>
+        <h1 class="page-title">已下载</h1>
+        <p class="page-subtitle">听书下载与书库一体目录 · 展示全部本地有声书及磁盘占用</p>
       </div>
       <div class="btn-row">
-        <router-link to="/subscriptions" class="btn">查看正式书库</router-link>
+        <router-link to="/subscriptions" class="btn">书库与续更</router-link>
         <button class="btn" @click="load">刷新</button>
       </div>
     </div>
 
     <div class="banner banner-info" v-if="disk">
-      暂存目录路径：<code>{{ root }}</code> · 当前磁盘可用 <strong>{{ disk.free_gb }} GB</strong>
+      听书目录路径：<code>{{ root }}</code> · 共 <strong>{{ items.length }}</strong> 本 · 当前磁盘可用 <strong>{{ disk.free_gb }} GB</strong>
     </div>
 
     <!-- Batch delete toolbar -->
@@ -34,12 +34,7 @@
     </div>
 
     <div class="card">
-      <div v-if="!items.length" class="empty-state">
-        <div>当前暂存目录为空（已入库书籍已移至正式书库）</div>
-        <div class="mt-3">
-          <router-link to="/subscriptions" class="btn btn-sm btn-primary">前往书库与续更</router-link>
-        </div>
-      </div>
+      <div v-if="!items.length" class="empty-state">当前暂无已下载有声书</div>
 
       <!-- Desktop Table -->
       <div v-else class="desktop-table table-wrap">
@@ -64,27 +59,22 @@
               </td>
               <td><strong>{{ it.name }}</strong></td>
               <td>{{ it.source ? sourceLabel(it.source) : '-' }}</td>
-              <td>{{ it.done }} / {{ it.total }}</td>
+              <td>{{ it.has_manifest ? `${it.done} / ${it.total}` : `${it.done} 集` }}</td>
               <td class="small">{{ formatBytes(it.size_bytes) }}</td>
               <td>
-                <span class="badge" :class="it.has_manifest ? 'badge-ok' : 'badge-warn'">
-                  {{ it.has_manifest ? '已带清单' : '无清单' }}
+                <span class="badge" :class="it.has_manifest ? 'badge-ok' : 'badge-muted'">
+                  {{ it.has_manifest ? '已带清单' : '本地书目' }}
                 </span>
               </td>
               <td style="white-space:nowrap">
                 <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
                   <button
-                    class="btn btn-sm btn-primary"
-                    :disabled="organizing || deleting || finalizing"
-                    @click="finalizeOne(it)"
-                  >一键入库</button>
-                  <button
                     v-if="it.has_manifest"
                     class="btn btn-sm"
-                    :disabled="organizing || deleting || finalizing"
+                    :disabled="organizing || deleting"
                     @click="organizeOne(it)"
                   >整理命名/元数据</button>
-                  <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing || finalizing" @click="deleteOne(it)">
+                  <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing" @click="deleteOne(it)">
                     删除文件
                   </button>
                 </div>
@@ -113,24 +103,19 @@
               <strong style="word-break:break-word">{{ it.name }}</strong>
               <div class="small muted mt-2" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                 <span v-if="it.source" class="badge badge-info">{{ sourceLabel(it.source) }}</span>
-                <span>{{ it.done }} / {{ it.total }} 集</span>
+                <span>{{ it.has_manifest ? `${it.done} / ${it.total} 集` : `${it.done} 集` }}</span>
                 <span>{{ formatBytes(it.size_bytes) }}</span>
               </div>
             </div>
           </label>
           <div class="btn-row mt-2" style="justify-content:flex-end">
             <button
-              class="btn btn-sm btn-primary"
-              :disabled="organizing || deleting || finalizing"
-              @click="finalizeOne(it)"
-            >一键入库</button>
-            <button
               v-if="it.has_manifest"
               class="btn btn-sm"
-              :disabled="organizing || deleting || finalizing"
+              :disabled="organizing || deleting"
               @click="organizeOne(it)"
             >整理命名/元数据</button>
-            <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing || finalizing" @click="deleteOne(it)">
+            <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing" @click="deleteOne(it)">
               删除本地文件
             </button>
           </div>

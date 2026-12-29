@@ -158,12 +158,14 @@ def finalize_book_dir(
     staging_dir: Path,
     target_folder_name: Optional[str] = None,
 ) -> Path:
-    """Safely move completed book directory from staging into library_root (same-volume atomic mv)."""
-    src = path_guard.assert_writable(staging_dir, zone="staging")
+    """Ensure completed book directory lives in library_root (no-op if already in place)."""
+    src = path_guard.assert_writable(staging_dir, zone="any_writable")
     if not src.is_dir():
         raise FileNotFoundError(f"下载目录不存在：{src}")
     folder = target_folder_name or src.name
     dst = path_guard.assert_writable(path_guard.library_root / folder, zone="library")
+    if src.resolve() == dst.resolve():
+        return dst
     if dst.exists():
         raise FileExistsError(f"听书库已存在同名目录，已阻止覆盖：{dst.name}")
 

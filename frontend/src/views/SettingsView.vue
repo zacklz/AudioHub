@@ -97,10 +97,6 @@
           />
           允许同一平台同时下载多部有声书（默认关闭，关闭时同平台排队逐本下载以防风控）
         </label>
-        <label class="checkbox-row">
-          <input type="checkbox" v-model="settings.auto_finalize" />
-          下载完成后自动整理入成品库（默认关闭，保留在下载目录人工核对）
-        </label>
       </div>
     </div>
 

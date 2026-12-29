@@ -10,7 +10,8 @@ from app.engine.path_guard import PathGuard, PathSecurityError
 
 def test_allows_staging_and_library_writes(tmp_env):
     _, _, pg, media_root = tmp_env
-    ok_staging = pg.assert_writable(media_root / "听书下载暂存" / "新书 - 演播", zone="staging")
+    assert pg.staging_root == pg.library_root
+    ok_staging = pg.assert_writable(media_root / "听书" / "新书 - 演播", zone="staging")
     ok_library = pg.assert_writable(media_root / "听书" / "新书 - 演播", zone="library")
     assert str(ok_staging).startswith(str(pg.staging_root))
     assert str(ok_library).startswith(str(pg.library_root))
@@ -19,7 +20,7 @@ def test_allows_staging_and_library_writes(tmp_env):
 def test_blocks_parent_traversal(tmp_env):
     _, _, pg, media_root = tmp_env
     with pytest.raises(PathSecurityError):
-        pg.assert_writable(media_root / "听书下载暂存" / ".." / "outside", zone="staging")
+        pg.assert_writable(media_root / "听书" / ".." / "outside", zone="staging")
     with pytest.raises(PathSecurityError):
         pg.assert_writable("/etc/passwd", zone="any_writable")
 
@@ -28,7 +29,7 @@ def test_blocks_symlink_escape(tmp_env, tmp_path: Path):
     _, _, pg, media_root = tmp_env
     outside = tmp_path / "outside_dir"
     outside.mkdir()
-    link = media_root / "听书下载暂存" / "evil_link"
+    link = media_root / "听书" / "evil_link"
     os.symlink(str(outside), str(link))
     with pytest.raises(PathSecurityError):
         pg.assert_writable(link / "file.mp3", zone="staging")

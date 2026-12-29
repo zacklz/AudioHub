@@ -18,16 +18,17 @@ def _is_within(child: str, parent: str) -> bool:
 
 
 class PathGuard:
-    """Enforces 3-directory whitelist and immutable PT directory protection (PRD §14)."""
+    """Enforces 2-directory storage model: unified library/download root (/听书) and read-only PT root."""
 
     def __init__(self, media_root: Union[str, Path]) -> None:
         self.media_root = Path(os.path.realpath(str(media_root)))
-        self.staging_root = Path(os.path.realpath(str(self.media_root / "听书下载暂存")))
         self.library_root = Path(os.path.realpath(str(self.media_root / "听书")))
+        # Download directory and audiobook library are unified to /听书;
+        # only PT downloads live separately under pt_root and hardlink into library_root.
+        self.staging_root = self.library_root
         self.pt_root = Path(os.path.realpath(str(self.media_root / "PT下载" / "有声书")))
 
     def ensure_runtime_dirs(self) -> None:
-        self.staging_root.mkdir(parents=True, exist_ok=True)
         self.library_root.mkdir(parents=True, exist_ok=True)
 
     def _resolve_real(self, path: Union[str, Path]) -> str:

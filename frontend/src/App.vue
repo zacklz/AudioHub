@@ -20,7 +20,7 @@
         <span v-if="activeTaskCount > 0" class="nav-badge">{{ activeTaskCount > 99 ? '99+' : activeTaskCount }}</span>
       </router-link>
       <router-link to="/accounts" class="nav-link">账号健康</router-link>
-      <router-link to="/downloads" class="nav-link">下载暂存</router-link>
+      <router-link to="/downloads" class="nav-link">已下载</router-link>
       <router-link to="/subscriptions" class="nav-link">书库与续更</router-link>
       <router-link to="/scraper" class="nav-link">本地刮削整理</router-link>
       <router-link to="/events" class="nav-link">事件日志</router-link>
@@ -74,7 +74,7 @@
               <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
             </svg>
           </button>
-          <router-link to="/downloads" class="small" style="color:#d0d5dd">暂存</router-link>
+          <router-link to="/downloads" class="small" style="color:#d0d5dd">已下载</router-link>
           <router-link to="/subscriptions" class="small" style="color:#d0d5dd">续更</router-link>
           <router-link to="/scraper" class="small" style="color:#d0d5dd">刮削</router-link>
           <router-link to="/events" class="small" style="color:#d0d5dd">日志</router-link>
