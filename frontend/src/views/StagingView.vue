@@ -68,12 +68,10 @@
               </td>
               <td style="white-space:nowrap">
                 <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
-                  <button
-                    v-if="it.has_manifest"
-                    class="btn btn-sm"
-                    :disabled="organizing || deleting"
-                    @click="organizeOne(it)"
-                  >整理命名/元数据</button>
+                  <router-link
+                    class="btn btn-sm btn-primary"
+                    :to="{ path: '/scraper', query: { path: it.rel_path || `听书/${it.name}` } }"
+                  >刮削整理</router-link>
                   <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing" @click="deleteOne(it)">
                     删除文件
                   </button>
@@ -109,12 +107,10 @@
             </div>
           </label>
           <div class="btn-row mt-2" style="justify-content:flex-end">
-            <button
-              v-if="it.has_manifest"
-              class="btn btn-sm"
-              :disabled="organizing || deleting"
-              @click="organizeOne(it)"
-            >整理命名/元数据</button>
+            <router-link
+              class="btn btn-sm btn-primary"
+              :to="{ path: '/scraper', query: { path: it.rel_path || `听书/${it.name}` } }"
+            >刮削整理</router-link>
             <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing" @click="deleteOne(it)">
               删除本地文件
             </button>

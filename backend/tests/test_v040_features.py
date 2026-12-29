@@ -667,3 +667,78 @@ def test_account_vip_info_parsing_and_persistence(tmp_env, monkeypatch):
         assert by_name["xima"]["health"]["extra"]["vip_type"] == "普通用户"
 
 
+def test_scraper_inplace_rescrape_requires_overwrite_confirm_and_syncs_manifest(tmp_env):
+    cfg, db, pg, _ = tmp_env
+    cfg.update_secrets({"auth": {"username": "admin", "password_hash": hash_password("pass123456"), "initialized_by_user": True}})
+
+    lib_book = pg.library_root / "余罪老名 - 旧演播"
+    lib_book.mkdir(parents=True, exist_ok=True)
+    (lib_book / "01_初遇.mp3").write_bytes(b"audio1" * 512)
+    (lib_book / "02_卧底.mp3").write_bytes(b"audio2" * 512)
+    (lib_book / "metadata.json").write_text(json.dumps({"title": "旧书名"}, ensure_ascii=False), encoding="utf-8")
+    save_manifest(
+        lib_book,
+        {
+            "source": "xima",
+            "album_id": "OLD_1",
+            "title": "旧书名",
+            "total": 2,
+            "episodes": [
+                {"id": "1", "index": 1, "title": "初遇", "file": "01_初遇.mp3", "done": True},
+                {"id": "2", "index": 2, "title": "卧底", "file": "02_卧底.mp3", "done": True},
+            ],
+        },
+    )
+
+    container = AppContainer(
+        config=cfg,
+        adapters={"xima": GrowableSource("xima"), "qqvip": GrowableSource("qqvip"), "kw": GrowableSource("kw")},
+        sleep_fn=lambda s: None,
+        enable_cron=False,
+    )
+    with TestClient(create_app(container)) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        scan = client.post("/api/scraper/scan", json={"path": "听书/余罪老名 - 旧演播"}).json()
+        assert scan["is_in_library"] is True
+        assert scan["has_existing_scrape"] is True
+        assert "metadata.json" in scan["existing_scrape_files"]
+        assert scan["allowed_modes"] == ["inplace"]
+        assert scan["default_mode"] == "inplace"
+
+        payload = {
+            "source_rel": "听书/余罪老名 - 旧演播",
+            "mode": "inplace",
+            "title": "余罪",
+            "narrator": "光合积木",
+            "author": "常书欣",
+            "pub_year": "2020",
+            "intro": "刑侦经典",
+            "source": "xima",
+            "album_id": "NEW_99",
+            "selected_files": [
+                {"rel_path": "01_初遇.mp3", "title": "第1集 初遇"},
+                {"rel_path": "02_卧底.mp3", "title": "第2集 卧底"},
+            ],
+            "embed_tags": False,
+        }
+        # Without overwrite=True -> 409 conflict requiring user confirmation
+        r_block = client.post("/api/scraper/execute", json=payload)
+        assert r_block.status_code == 409
+
+        # With overwrite=True -> re-scrapes in place, renames folder/files, syncs manifest & metadata
+        r_ok = client.post("/api/scraper/execute", json={**payload, "overwrite": True})
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["target_folder"] == "余罪 - 光合积木"
+        assert body["processed_count"] == 2
+        new_dir = pg.library_root / "余罪 - 光合积木"
+        assert new_dir.is_dir()
+        assert not lib_book.exists()
+        meta_after = json.loads((new_dir / "metadata.json").read_text(encoding="utf-8"))
+        assert meta_after["title"] == "余罪"
+        assert meta_after["authors"] == ["常书欣"]
+        mf_after = load_manifest(new_dir)
+        assert mf_after and mf_after["episodes"][0]["file"].startswith("0001 - ")
+
+
+

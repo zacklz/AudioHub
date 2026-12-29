@@ -83,7 +83,7 @@
               </td>
               <td style="white-space:nowrap">
                 <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
-                  <button v-if="ent.has_subdirs && !ent.is_library_root" class="btn btn-sm" @click="browse(ent.rel_path)">
+                  <button v-if="ent.has_subdirs || ent.is_library_root" class="btn btn-sm" @click="browse(ent.rel_path)">
                     进入目录
                   </button>
                   <button
@@ -92,7 +92,7 @@
                     :disabled="scanning"
                     @click="scanFolder(ent.rel_path)"
                   >
-                    选择并刮削
+                    刮削整理
                   </button>
                 </div>
               </td>
@@ -158,8 +158,16 @@
         <!-- Right: Editable Metadata + Transfer Mode -->
         <div class="card" style="margin-top:0">
           <div class="card-title">
-            <span>第三步：确认信息与入库方式</span>
-            <span v-if="scanned.is_pt_protected" class="badge badge-warn">PT 保种只读源</span>
+            <span>第三步：确认信息与整理方式</span>
+            <div class="btn-row" style="gap:6px">
+              <span v-if="scanned.is_in_library" class="badge badge-info">原地重新刮削</span>
+              <span v-if="scanned.has_existing_scrape" class="badge badge-warn">已有刮削数据</span>
+              <span v-if="scanned.is_pt_protected" class="badge badge-warn">PT 保种只读源</span>
+            </div>
+          </div>
+
+          <div v-if="scanned.has_existing_scrape" class="banner banner-warn mb-3 small">
+            本地已有刮削数据（{{ (scanned.existing_scrape_files || []).join(' / ') }}），确认执行后将覆盖现有元数据与命名。
           </div>
 
           <div class="form-grid">
@@ -200,43 +208,53 @@
           </div>
 
           <div class="field mt-3">
-            <label>入库方式</label>
+            <label>整理方式</label>
             <div class="btn-row">
               <button
+                v-if="scanned.allowed_modes.includes('inplace')"
                 type="button"
-                class="btn btn-sm"
-                :class="mode === 'hardlink' ? 'btn-primary' : ''"
-                :disabled="!scanned.allowed_modes.includes('hardlink')"
-                @click="mode = 'hardlink'"
+                class="btn btn-sm btn-primary"
+                @click="mode = 'inplace'"
               >
-                硬链接
+                原地覆盖整理
               </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :class="mode === 'move' ? 'btn-primary' : ''"
-                :disabled="!scanned.allowed_modes.includes('move')"
-                :title="scanned.is_pt_protected ? 'PT 目录禁止移动' : ''"
-                @click="mode = 'move'"
-              >
-                移动
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :class="mode === 'copy' ? 'btn-primary' : ''"
-                @click="mode = 'copy'"
-              >
-                复制
-              </button>
+              <template v-else>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="mode === 'hardlink' ? 'btn-primary' : ''"
+                  :disabled="!scanned.allowed_modes.includes('hardlink')"
+                  @click="mode = 'hardlink'"
+                >
+                  硬链接
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="mode === 'move' ? 'btn-primary' : ''"
+                  :disabled="!scanned.allowed_modes.includes('move')"
+                  :title="scanned.is_pt_protected ? 'PT 目录禁止移动' : ''"
+                  @click="mode = 'move'"
+                >
+                  移动
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="mode === 'copy' ? 'btn-primary' : ''"
+                  @click="mode = 'copy'"
+                >
+                  复制
+                </button>
+              </template>
             </div>
           </div>
 
           <label class="checkbox-row mt-2 small">
-            <input type="checkbox" v-model="embedTags" :disabled="mode === 'hardlink'" />
+            <input type="checkbox" v-model="embedTags" :disabled="mode === 'hardlink' || scanned.has_hardlinks" />
             <span>
               写入音轨标签与封面
-              <span v-if="mode === 'hardlink'" class="muted">（硬链接不改源文件）</span>
+              <span v-if="mode === 'hardlink' || scanned.has_hardlinks" class="muted">（含硬链接，自动跳过以保种）</span>
             </span>
           </label>
         </div>
@@ -249,8 +267,8 @@
           <div class="btn-row">
             <button class="btn btn-sm" @click="selectAllFiles(true)">全选</button>
             <button class="btn btn-sm" @click="excludeSkipCandidates">自动排除疑似片花</button>
-            <button class="btn btn-primary" :disabled="executing || !selectedFiles.length || !meta.title.trim()" @click="runExecute">
-              {{ executing ? '整理入库中…' : `开始整理入库（${modeLabel(mode)}）` }}
+            <button class="btn btn-primary" :disabled="executing || !selectedFiles.length || !meta.title.trim()" @click="openConfirmModal(false)">
+              {{ executing ? '刮削整理中…' : `开始刮削整理（${modeLabel(mode)}）` }}
             </button>
           </div>
         </div>
@@ -282,12 +300,48 @@
         </div>
       </div>
     </template>
+
+    <!-- Scrape / Overwrite Confirmation Modal -->
+    <div v-if="confirmModal.open" class="modal-backdrop" @click.self="confirmModal.open = false">
+      <div class="modal-panel" style="max-width:480px">
+        <div class="modal-header">
+          <strong>{{ confirmModal.isOverwrite ? '本地已有刮削数据，是否重新刮削？' : '确认开始刮削整理' }}</strong>
+          <button class="btn btn-sm" :disabled="executing" @click="confirmModal.open = false">关闭</button>
+        </div>
+        <div class="modal-body">
+          <div v-if="confirmModal.isOverwrite" class="banner banner-warn mb-3 small">
+            {{ confirmModal.warningText }}
+          </div>
+          <div class="small" style="display:flex;flex-direction:column;gap:6px">
+            <div><strong>书名：</strong>{{ meta.title }}</div>
+            <div v-if="meta.narrator"><strong>演播：</strong>{{ meta.narrator }}</div>
+            <div><strong>方式：</strong>{{ modeLabel(mode) }} · 共 {{ selectedFiles.length }} 集</div>
+            <div v-if="mode === 'move'" class="muted">原目录音频将被移走至听书目录。</div>
+          </div>
+          <div class="btn-row mt-4" style="justify-content:flex-end">
+            <button class="btn" :disabled="executing" @click="confirmModal.open = false">取消</button>
+            <button
+              class="btn"
+              :class="confirmModal.isOverwrite ? 'btn-danger' : 'btn-primary'"
+              :disabled="executing"
+              @click="executeScrape(confirmModal.isOverwrite)"
+            >
+              {{ executing ? '执行中…' : (confirmModal.isOverwrite ? '确认覆盖重新刮削' : '确认执行') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api, formatBytes, showToast, sourceLabel } from '../api/client'
+
+const route = useRoute()
+const router = useRouter()
 
 const browsing = ref(false)
 const scanning = ref(false)
@@ -298,6 +352,11 @@ const executing = ref(false)
 const browseData = ref({ current_rel: '', parent_rel: null, entries: [], shortcuts: [] })
 const scanned = ref(null)
 const execResult = ref(null)
+const confirmModal = reactive({
+  open: false,
+  isOverwrite: false,
+  warningText: '',
+})
 
 const matchKeyword = ref('')
 const matchCandidates = ref([])
@@ -319,7 +378,7 @@ const meta = reactive({
 const selectedFiles = computed(() => (scanned.value?.files || []).filter((f) => f.selected))
 
 function modeLabel(m) {
-  return ({ hardlink: '硬链接', move: '移动', copy: '复制' })[m] || m
+  return ({ hardlink: '硬链接', move: '移动', copy: '复制', inplace: '原地覆盖整理' })[m] || m
 }
 
 function selectedRank(file) {
@@ -350,7 +409,7 @@ async function scanFolder(relPath) {
     const res = await api.post('/api/scraper/scan', { path: relPath, probe_durations: false })
     scanned.value = res
     mode.value = res.default_mode || 'hardlink'
-    embedTags.value = mode.value !== 'hardlink'
+    embedTags.value = mode.value !== 'hardlink' && !res.has_hardlinks
     Object.assign(meta, {
       title: res.guessed_title || res.folder_name || '',
       narrator: res.guessed_narrator || '',
@@ -359,8 +418,8 @@ async function scanFolder(relPath) {
       intro: res.existing_intro || '',
       cover_url: '',
       tags: [],
-      source: 'local',
-      album_id: '',
+      source: res.existing_source || 'local',
+      album_id: res.existing_album_id || '',
     })
     matchKeyword.value = meta.title
     matchCandidates.value = []
@@ -429,14 +488,23 @@ function excludeSkipCandidates() {
   for (const f of scanned.value?.files || []) f.selected = !f.skip_candidate
 }
 
-async function runExecute() {
-  if (!scanned.value || !selectedFiles.value.length) return
-  const msg =
-    mode.value === 'move'
-      ? `确认使用「移动」模式将 ${selectedFiles.value.length} 个音频移入正式听书库吗？（原目录音频将被移走）`
-      : `确认使用「${modeLabel(mode.value)}」模式整理 ${selectedFiles.value.length} 个音频到正式听书库吗？`
-  if (!window.confirm(msg)) return
+function openConfirmModal(forceOverwrite = false, customWarning = '') {
+  if (!scanned.value || !selectedFiles.value.length || !meta.title.trim()) return
+  const hasExisting = forceOverwrite || Boolean(scanned.value.has_existing_scrape)
+  confirmModal.isOverwrite = hasExisting
+  if (customWarning) {
+    confirmModal.warningText = customWarning
+  } else if (hasExisting) {
+    const files = (scanned.value.existing_scrape_files || []).join('、') || '元数据/封面'
+    confirmModal.warningText = `检测到本地已有刮削数据（${files}），继续执行将覆盖原有元数据、封面与文件命名，是否确认重新刮削？`
+  } else {
+    confirmModal.warningText = ''
+  }
+  confirmModal.open = true
+}
 
+async function executeScrape(overwrite = false) {
+  if (!scanned.value || !selectedFiles.value.length) return
   executing.value = true
   try {
     const res = await api.post('/api/scraper/execute', {
@@ -455,18 +523,34 @@ async function runExecute() {
         rel_path: f.rel_path,
         title: f.clean_title,
       })),
-      embed_tags: mode.value === 'hardlink' ? false : embedTags.value,
+      embed_tags: (mode.value === 'hardlink' || scanned.value.has_hardlinks) ? false : embedTags.value,
+      overwrite: Boolean(overwrite),
     })
+    confirmModal.open = false
     execResult.value = res
     scanned.value = null
-    showToast(`整理入库完成：${res.target_folder}（${res.processed_count} 集）`, 'ok')
+    if (route.query.path) {
+      router.replace({ path: '/scraper' })
+    }
+    showToast(`刮削整理完成：${res.target_folder}（${res.processed_count} 集）`, 'ok')
     await browse(browseData.value.current_rel)
   } catch (e) {
-    showToast(`整理失败：${e.message}`, 'err')
+    if (!overwrite && e.status === 409) {
+      openConfirmModal(true, `${e.message}。继续执行将覆盖原有刮削数据，是否确认重新刮削？`)
+    } else {
+      confirmModal.open = false
+      showToast(`整理失败：${e.message}`, 'err')
+    }
   } finally {
     executing.value = false
   }
 }
 
-onMounted(() => browse(''))
+onMounted(async () => {
+  await browse('')
+  const initPath = typeof route.query.path === 'string' ? route.query.path.trim() : ''
+  if (initPath) {
+    await scanFolder(initPath)
+  }
+})
 </script>

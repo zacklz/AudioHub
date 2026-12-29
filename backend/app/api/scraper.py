@@ -25,7 +25,7 @@ class MatchMetadataRequest(BaseModel):
 
 class ExecuteScrapeRequest(BaseModel):
     source_rel: str = Field(..., min_length=1)
-    mode: str = Field(..., pattern="^(hardlink|move|copy)$")
+    mode: str = Field(..., pattern="^(hardlink|move|copy|inplace)$")
     title: str = Field(..., min_length=1)
     narrator: str = ""
     author: str = ""
@@ -38,6 +38,7 @@ class ExecuteScrapeRequest(BaseModel):
     selected_files: List[Dict[str, Any]] = Field(..., min_length=1)
     embed_tags: bool = False
     target_folder_override: str = ""
+    overwrite: bool = False
 
 
 @router.get("/browse")
@@ -138,6 +139,7 @@ def api_execute(body: ExecuteScrapeRequest, request: Request) -> Dict[str, Any]:
             selected_files=body.selected_files,
             embed_tags=body.embed_tags,
             target_folder_override=body.target_folder_override,
+            overwrite=body.overwrite,
         )
     except PathSecurityError as ex:
         raise HTTPException(status_code=403, detail=str(ex))

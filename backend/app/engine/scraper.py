@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.engine.library import AUDIO_EXTS
+from app.engine.manifest import load_manifest, save_manifest
 from app.engine.metadata import embed_audio_metadata
 from app.engine.naming import (
     clean_book_title,
@@ -99,6 +100,7 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
     shortcuts: List[Dict[str, Any]] = []
     for label, p in (
         ("PT 有声书目录", path_guard.pt_root),
+        ("听书目录", path_guard.library_root),
         ("媒体根目录", path_guard.media_root),
     ):
         if p.is_dir():
@@ -164,16 +166,35 @@ def scan_source_dir(
         raise PathSecurityError("不能直接把正式听书库根目录作为整理源")
 
     is_pt = path_guard.is_pt_path(safe_dir)
+    is_in_library = (
+        not is_pt
+        and path_guard.is_library_path(safe_dir)
+        and safe_dir.resolve() != path_guard.library_root.resolve()
+    )
     same_fs = path_guard.same_filesystem(safe_dir, path_guard.library_root)
 
     guessed_title, guessed_narrator = _guess_title_narrator(safe_dir.name)
-    # Reuse existing metadata.json / description.txt if present in source folder
+    # Reuse existing metadata.json / description.txt / .manifest.json if present in source folder
     existing_intro = ""
     existing_author = ""
     existing_year = ""
     existing_cover = ""
+    existing_source = "local"
+    existing_album_id = ""
+    existing_scrape_files: List[str] = []
+
+    manifest = load_manifest(safe_dir)
+    if manifest:
+        msrc = str(manifest.get("source") or "").strip()
+        if msrc == "qq":
+            msrc = "qqvip"
+        if msrc in ("xima", "qqvip", "kw"):
+            existing_source = msrc
+        existing_album_id = str(manifest.get("album_id") or "").strip()
+
     meta_file = safe_dir / "metadata.json"
     if meta_file.is_file():
+        existing_scrape_files.append("metadata.json")
         try:
             m = json.loads(meta_file.read_text(encoding="utf-8"))
             if m.get("title"):
@@ -188,15 +209,19 @@ def scan_source_dir(
                 existing_intro = str(m["description"]).strip()
         except Exception:
             pass
-    if not existing_intro and (safe_dir / "description.txt").is_file():
-        try:
-            existing_intro = (safe_dir / "description.txt").read_text(encoding="utf-8", errors="ignore").strip()
-        except Exception:
-            pass
+    if (safe_dir / "description.txt").is_file():
+        existing_scrape_files.append("description.txt")
+        if not existing_intro:
+            try:
+                existing_intro = (safe_dir / "description.txt").read_text(encoding="utf-8", errors="ignore").strip()
+            except Exception:
+                pass
     for cname in _COVER_NAMES:
         if (safe_dir / cname).is_file():
             existing_cover = cname
+            existing_scrape_files.append(cname)
             break
+    has_existing_scrape = bool(existing_scrape_files)
 
     audio_paths: List[Path] = []
     for f in safe_dir.rglob("*"):
@@ -208,9 +233,13 @@ def scan_source_dir(
 
     files: List[Dict[str, Any]] = []
     total_bytes = 0
+    has_hardlinks = False
     for idx, fp in enumerate(audio_paths, start=1):
         rel = str(fp.relative_to(safe_dir))
-        sz = fp.stat().st_size
+        st = fp.stat()
+        sz = st.st_size
+        if st.st_nlink > 1:
+            has_hardlinks = True
         total_bytes += sz
         stem = fp.stem
         cleaned = clean_episode_title(stem, book_title=guessed_title, index=idx)
@@ -226,25 +255,37 @@ def scan_source_dir(
                 "duration_sec": dur,
                 "clean_title": cleaned,
                 "skip_candidate": skip_hint,
-                "selected": not skip_hint,
+                "selected": True if is_in_library else (not skip_hint),
             }
         )
 
-    allowed_modes: List[str] = []
-    if same_fs:
-        allowed_modes.append("hardlink")
-    if not is_pt:
-        allowed_modes.append("move")
-    allowed_modes.append("copy")
+    if is_in_library:
+        allowed_modes = ["inplace"]
+        default_mode = "inplace"
+    else:
+        allowed_modes = []
+        if same_fs:
+            allowed_modes.append("hardlink")
+        if not is_pt:
+            allowed_modes.append("move")
+        allowed_modes.append("copy")
+        default_mode = "hardlink" if (is_pt and same_fs) else ("copy" if is_pt else ("hardlink" if same_fs else "copy"))
 
     return {
         "source_rel": str(safe_dir.relative_to(path_guard.media_root)),
         "source_abs": str(safe_dir),
         "folder_name": safe_dir.name,
         "is_pt_protected": is_pt,
+        "is_in_library": is_in_library,
+        "has_hardlinks": has_hardlinks,
+        "has_manifest": manifest is not None,
+        "has_existing_scrape": has_existing_scrape,
+        "existing_scrape_files": existing_scrape_files,
+        "existing_source": existing_source,
+        "existing_album_id": existing_album_id,
         "same_fs_as_library": same_fs,
         "allowed_modes": allowed_modes,
-        "default_mode": "hardlink" if (is_pt and same_fs) else ("copy" if is_pt else ("hardlink" if same_fs else "copy")),
+        "default_mode": default_mode,
         "guessed_title": guessed_title,
         "guessed_narrator": guessed_narrator,
         "existing_author": existing_author,
@@ -276,11 +317,12 @@ def execute_scrape_organize(
     selected_files: List[Dict[str, Any]],
     embed_tags: bool = False,
     target_folder_override: str = "",
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Organize a local audiobook folder into library_root via hardlink, move, or copy with scraped metadata."""
+    """Organize a local audiobook folder into library_root via hardlink, move, copy, or in-place re-scrape."""
     mode = str(mode or "").strip().lower()
-    if mode not in ("hardlink", "move", "copy"):
-        raise ValueError(f"不支持的整理模式：{mode}（仅支持 hardlink / move / copy）")
+    if mode not in ("hardlink", "move", "copy", "inplace"):
+        raise ValueError(f"不支持的整理模式：{mode}（仅支持 hardlink / move / copy / inplace）")
 
     clean_rel = str(source_rel or "").strip().lstrip("/")
     if not clean_rel:
@@ -292,8 +334,12 @@ def execute_scrape_organize(
         raise PathSecurityError("禁止将听书库根目录作为源目录")
 
     is_pt = path_guard.is_pt_path(src_dir)
-    if is_pt and mode == "move":
-        raise PathSecurityError("PT 目录受只读保种保护，禁止「移动」源文件，请改用「硬链接」或「复制」模式")
+    if is_pt and mode in ("move", "inplace"):
+        raise PathSecurityError("PT 目录受只读保种保护，禁止「移动/原地修改」源文件，请改用「硬链接」或「复制」模式")
+
+    is_in_library = not is_pt and path_guard.is_library_path(src_dir)
+    if mode == "inplace" and not is_in_library:
+        raise PathSecurityError("仅听书目录内的书籍支持原地重新刮削")
 
     same_fs = path_guard.same_filesystem(src_dir, path_guard.library_root)
     if mode == "hardlink" and not same_fs:
@@ -332,8 +378,6 @@ def execute_scrape_organize(
         )
 
     dst_dir = path_guard.assert_writable(path_guard.library_root / target_folder, zone="library")
-    if dst_dir.exists():
-        raise FileExistsError(f"正式听书库已存在同名目录，已阻止覆盖：{dst_dir.name}")
 
     # Pre-validate all source files resolve strictly inside src_dir before touching disk
     resolved_items: List[Tuple[Path, str]] = []
@@ -343,15 +387,14 @@ def execute_scrape_organize(
         if not f_rel:
             continue
         fp = Path(os.path.realpath(str(src_dir / f_rel)))
-        # Ensure file stays inside src_dir
         try:
             fp.relative_to(src_dir)
         except ValueError:
             raise PathSecurityError(f"非法文件路径（越出源目录）：{f_rel}")
         if not fp.is_file():
             raise FileNotFoundError(f"源文件不存在：{f_rel}")
-        if is_pt and mode == "move":
-            raise PathSecurityError("PT 目录禁止移动")
+        if is_pt and mode in ("move", "inplace"):
+            raise PathSecurityError("PT 目录禁止移动或原地修改")
         ep_title = str(item.get("title") or item.get("clean_title") or fp.stem).strip()
         resolved_items.append((fp, ep_title))
         total_needed_bytes += fp.stat().st_size
@@ -359,16 +402,39 @@ def execute_scrape_organize(
     if not resolved_items:
         raise ValueError("没有可处理的有效音频文件")
 
-    # Free-space check when copying or cross-fs moving
-    if mode == "copy" or (mode == "move" and not same_fs):
-        free_bytes = shutil.disk_usage(str(path_guard.library_root)).free
-        if free_bytes < total_needed_bytes * 1.05:
-            raise RuntimeError("听书库所在磁盘剩余空间不足，已阻止执行")
+    # Overwrite safety check
+    if mode == "inplace":
+        has_existing_meta = (
+            (src_dir / "metadata.json").is_file()
+            or (src_dir / "description.txt").is_file()
+            or any((src_dir / c).is_file() for c in _COVER_NAMES)
+        )
+        if has_existing_meta and not overwrite:
+            raise FileExistsError("本地已有刮削数据，请确认覆盖后再重新刮削")
+        if dst_dir.resolve() != src_dir.resolve() and dst_dir.exists():
+            raise FileExistsError(f"听书目录已存在其他同名文件夹，已阻止合并覆盖：{dst_dir.name}")
+        # Refuse in-place reorg while an active download task writes to src_dir
+        src_str = str(src_dir)
+        for t in db.list_tasks(limit=200):
+            if t.get("status") in ("running", "reconciling", "probing") and str(t.get("output_dir") or "") == src_str:
+                raise RuntimeError(f"目录「{src_dir.name}」有正在运行的下载任务，请先暂停后再刮削整理")
+        work_dir = src_dir
+    else:
+        if dst_dir.exists():
+            if not overwrite:
+                raise FileExistsError(f"听书目录已存在同名书籍（可能已有刮削数据）：{dst_dir.name}")
+            if dst_dir.resolve() == src_dir.resolve():
+                raise ValueError("源目录与目标目录相同，请使用原地重新刮削模式")
+            shutil.rmtree(dst_dir)
+        if mode == "copy" or (mode == "move" and not same_fs):
+            free_bytes = shutil.disk_usage(str(path_guard.library_root)).free
+            if free_bytes < total_needed_bytes * 1.05:
+                raise RuntimeError("听书库所在磁盘剩余空间不足，已阻止执行")
+        dst_dir.mkdir(parents=True, exist_ok=False)
+        work_dir = dst_dir
 
-    dst_dir.mkdir(parents=True, exist_ok=False)
-
-    # Write cover.jpg (prefer cover_url; fallback to source folder cover image)
-    cover_dst = dst_dir / "cover.jpg"
+    # Write cover.jpg (prefer cover_url; fallback to existing cover image)
+    cover_dst = work_dir / "cover.jpg"
     cover_written = False
     if cover_url and str(cover_url).strip().startswith(("http://", "https://")):
         try:
@@ -380,20 +446,24 @@ def execute_scrape_organize(
         except Exception as ex:
             logger.warning("[scraper] cover download failed: %s", ex)
     if not cover_written:
-        for cname in _COVER_NAMES:
-            cand = src_dir / cname
-            if cand.is_file():
-                try:
-                    shutil.copy2(cand, cover_dst)
-                    cover_written = True
-                    break
-                except OSError:
-                    pass
+        if mode == "inplace" and cover_dst.is_file():
+            cover_written = True
+        else:
+            for cname in _COVER_NAMES:
+                cand = src_dir / cname
+                if cand.is_file():
+                    try:
+                        if cand.resolve() != cover_dst.resolve():
+                            shutil.copy2(cand, cover_dst)
+                        cover_written = True
+                        break
+                    except OSError:
+                        pass
 
     # Write description.txt & ABS metadata.json
     intro_clean = str(intro or "").strip()
     if intro_clean:
-        (dst_dir / "description.txt").write_text(intro_clean + "\n", encoding="utf-8")
+        (work_dir / "description.txt").write_text(intro_clean + "\n", encoding="utf-8")
 
     clean_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
     publisher_map = {"xima": "喜马拉雅", "qqvip": "QQ音乐", "kw": "酷我音乐", "local": "本地整理"}
@@ -415,13 +485,15 @@ def execute_scrape_organize(
         "explicit": False,
         "abridged": False,
     }
-    (dst_dir / "metadata.json").write_text(json.dumps(abs_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (work_dir / "metadata.json").write_text(json.dumps(abs_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Transfer audio files sequentially with rendered naming template
+    # Transfer or in-place rename audio files sequentially with rendered naming template
     processed = 0
     tagged = 0
+    hardlink_tags_skipped = False
     total_cnt = len(resolved_items)
     used_names: set = set()
+    planned: List[Tuple[Path, str, str, int]] = []
     for idx, (src_fp, raw_ep_title) in enumerate(resolved_items, start=1):
         ep_display = (
             clean_episode_title(raw_ep_title, book_title=book_title, index=idx)
@@ -439,68 +511,143 @@ def execute_scrape_organize(
         ext = src_fp.suffix.lower()
         cand_name = base + ext
         suffix_n = 2
-        while cand_name in used_names or (dst_dir / cand_name).exists():
+        while cand_name in used_names or (mode != "inplace" and (work_dir / cand_name).exists()):
             cand_name = f"{base}_{suffix_n}{ext}"
             suffix_n += 1
         used_names.add(cand_name)
-        dst_fp = dst_dir / cand_name
+        planned.append((src_fp, cand_name, ep_display or base, idx))
 
-        if mode == "hardlink":
-            os.link(str(src_fp), str(dst_fp))
-        elif mode == "move":
-            if same_fs:
-                os.rename(str(src_fp), str(dst_fp))
+    if mode == "inplace":
+        # Two-pass rename inside work_dir prevents swap/overlap collisions
+        staged_renames: List[Tuple[Path, Path, str, str, int]] = []
+        old_to_new: Dict[str, str] = {}
+        for src_fp, cand_name, ep_display, idx in planned:
+            final_fp = work_dir / cand_name
+            if src_fp.resolve() == final_fp.resolve():
+                staged_renames.append((src_fp, final_fp, ep_display, src_fp.name, idx))
             else:
-                shutil.move(str(src_fp), str(dst_fp))
-        else:
-            shutil.copy2(str(src_fp), str(dst_fp))
+                tmp_fp = src_fp.parent / f".__ah_reorg_{idx}_{src_fp.name}"
+                os.rename(str(src_fp), str(tmp_fp))
+                staged_renames.append((tmp_fp, final_fp, ep_display, src_fp.name, idx))
+        for cur_fp, final_fp, ep_display, old_name, idx in staged_renames:
+            if cur_fp.resolve() != final_fp.resolve():
+                if final_fp.exists():
+                    # Avoid clobbering an unselected file that happens to share the name
+                    stem = final_fp.stem
+                    ext = final_fp.suffix
+                    k = 2
+                    while (work_dir / f"{stem}_{k}{ext}").exists():
+                        k += 1
+                    final_fp = work_dir / f"{stem}_{k}{ext}"
+                os.rename(str(cur_fp), str(final_fp))
+            old_to_new[old_name] = final_fp.name
+            processed += 1
+            if effective_embed and sniff_ext(str(final_fp)) is not None:
+                # Never mutate inode of hardlinked PT seed files!
+                if final_fp.stat().st_nlink > 1:
+                    hardlink_tags_skipped = True
+                else:
+                    ok_tag = embed_audio_metadata(
+                        str(final_fp),
+                        title=ep_display,
+                        album=book_title,
+                        artist=narrator_clean,
+                        album_artist=narrator_clean,
+                        track=f"{idx}/{total_cnt}",
+                        date=year_clean,
+                        cover_path=str(cover_dst) if cover_dst.is_file() else None,
+                    )
+                    if ok_tag:
+                        tagged += 1
 
-        processed += 1
-        if effective_embed and sniff_ext(str(dst_fp)) is not None:
-            ok_tag = embed_audio_metadata(
-                str(dst_fp),
-                title=ep_display or base,
-                album=book_title,
-                artist=narrator_clean,
-                album_artist=narrator_clean,
-                track=f"{idx}/{total_cnt}",
-                date=year_clean,
-                cover_path=str(cover_dst) if cover_dst.is_file() else None,
-            )
-            if ok_tag:
-                tagged += 1
+        # Keep .manifest.json filenames in sync if present
+        manifest = load_manifest(work_dir)
+        if manifest:
+            manifest["title"] = book_title
+            for ep in manifest.get("episodes") or []:
+                old_fn = str(ep.get("file") or "")
+                if old_fn in old_to_new:
+                    ep["file"] = old_to_new[old_fn]
+            save_manifest(work_dir, manifest)
 
-    # Register in books table
-    eff_source = source if source in ("xima", "qqvip", "kw") else "local"
+        # Rename book folder if rendered target name changed
+        final_dir = work_dir
+        if dst_dir.resolve() != work_dir.resolve():
+            os.rename(str(work_dir), str(dst_dir))
+            final_dir = dst_dir
+            for t in db.list_tasks(limit=200):
+                if str(t.get("output_dir") or "") == str(work_dir):
+                    db.update_task(t["id"], output_dir=str(final_dir))
+    else:
+        for src_fp, cand_name, ep_display, idx in planned:
+            dst_fp = work_dir / cand_name
+            if mode == "hardlink":
+                os.link(str(src_fp), str(dst_fp))
+            elif mode == "move":
+                if same_fs:
+                    os.rename(str(src_fp), str(dst_fp))
+                else:
+                    shutil.move(str(src_fp), str(dst_fp))
+            else:
+                shutil.copy2(str(src_fp), str(dst_fp))
+
+            processed += 1
+            if effective_embed and sniff_ext(str(dst_fp)) is not None:
+                ok_tag = embed_audio_metadata(
+                    str(dst_fp),
+                    title=ep_display,
+                    album=book_title,
+                    artist=narrator_clean,
+                    album_artist=narrator_clean,
+                    track=f"{idx}/{total_cnt}",
+                    date=year_clean,
+                    cover_path=str(cover_dst) if cover_dst.is_file() else None,
+                )
+                if ok_tag:
+                    tagged += 1
+        final_dir = work_dir
+
+    # Register/update in books table preserving existing subscription & ABS linkage
+    existing_bk = db.get_book_by_dir(str(src_dir)) or db.get_book_by_dir(str(final_dir))
+    if not existing_bk and source in ("xima", "qqvip", "kw") and album_id:
+        existing_bk = db.get_book_by_source_album(source, str(album_id))
+    eff_source = source if source in ("xima", "qqvip", "kw") else (
+        existing_bk["source"] if existing_bk else "local"
+    )
+    eff_album_id = str(album_id or "") or (str(existing_bk.get("album_id") or "") if existing_bk else "")
+    has_mf = load_manifest(final_dir) is not None
     book = db.upsert_book(
+        book_id=existing_bk["id"] if existing_bk else None,
         title=book_title,
         narrator=narrator_clean,
         source=eff_source,
-        album_id=str(album_id or ""),
-        library_dir=str(dst_dir),
-        manifest_linked=False,
+        album_id=eff_album_id,
+        library_dir=str(final_dir),
+        manifest_linked=has_mf,
+        skip_indices=(existing_bk.get("skip_indices") if existing_bk else []),
         naming_template=naming_tmpl,
-        is_subscribed=False,
+        is_subscribed=bool(existing_bk.get("is_subscribed")) if existing_bk else False,
     )
     book = db.update_book(book["id"], last_ep_count=processed)
 
     logger.info(
-        "[scraper] organized '%s' -> '%s' mode=%s files=%d tagged=%d",
+        "[scraper] organized '%s' -> '%s' mode=%s files=%d tagged=%d overwrite=%s",
         clean_rel,
-        dst_dir.name,
+        final_dir.name,
         mode,
         processed,
         tagged,
+        overwrite,
     )
     return {
         "ok": True,
         "mode": mode,
         "source_rel": clean_rel,
-        "target_dir": str(dst_dir),
-        "target_folder": dst_dir.name,
+        "target_dir": str(final_dir),
+        "target_folder": final_dir.name,
         "processed_count": processed,
         "tagged_count": tagged,
-        "tags_skipped_for_hardlink": bool(embed_tags) and mode == "hardlink",
+        "tags_skipped_for_hardlink": (bool(embed_tags) and mode == "hardlink") or hardlink_tags_skipped,
         "cover_written": cover_written,
         "book": book,
     }

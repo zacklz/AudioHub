@@ -79,11 +79,18 @@ def list_staging(request: Request) -> Dict[str, Any]:
                 done_cnt, total_cnt = count_completed(m)
             else:
                 done_cnt, total_cnt = audio_count, audio_count
+            try:
+                rel_path = str(entry.relative_to(pg.media_root))
+            except ValueError:
+                rel_path = f"{staging_root.name}/{entry.name}"
+            has_metadata = (entry / "metadata.json").is_file() or (entry / "cover.jpg").is_file()
             items.append(
                 {
                     "name": entry.name,
                     "path": str(entry),
+                    "rel_path": rel_path,
                     "has_manifest": m is not None,
+                    "has_metadata": has_metadata,
                     "source": m.get("source") if m else None,
                     "album_id": m.get("album_id") if m else None,
                     "done": done_cnt,
