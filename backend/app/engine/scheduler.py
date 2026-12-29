@@ -13,6 +13,7 @@ from app.adapters.base import SourceAdapter
 from app.config import AppConfig
 from app.db.repo import Database
 from app.engine.runner import TaskRunner
+from app.engine.subscriptions import check_all_subscriptions
 
 logger = logging.getLogger("audiohub.scheduler")
 SH_TZ = timezone(timedelta(hours=8))
@@ -83,8 +84,40 @@ class TaskScheduler:
                 id="check_disk_space",
                 replace_existing=True,
             )
+            self._schedule_subscriptions_job()
             self._bg_scheduler.start()
         self.recover_running_tasks()
+
+    def _schedule_subscriptions_job(self) -> None:
+        raw_hr = int(self.config.get_settings().get("subscription_check_hour") or 10)
+        hour = max(10, min(23, raw_hr))
+        self._bg_scheduler.add_job(
+            self.run_subscription_checks,
+            "cron",
+            hour=hour,
+            minute=15,
+            id="daily_subscription_check",
+            replace_existing=True,
+        )
+
+    def reschedule_subscriptions(self) -> None:
+        with self._lock:
+            if self._bg_scheduler.running:
+                self._schedule_subscriptions_job()
+
+    def run_subscription_checks(self) -> List[Dict[str, Any]]:
+        try:
+            return check_all_subscriptions(
+                db=self.db,
+                config=self.config,
+                path_guard=self.runner.path_guard,
+                adapters=self.adapters,
+                scheduler=self,
+                notifier=self.runner.notifier,
+            )
+        except Exception as ex:
+            logger.warning("Daily subscription check error: %s", ex)
+            return []
 
     def is_running(self, task_id: str) -> bool:
         with self._lock:

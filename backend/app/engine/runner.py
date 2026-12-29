@@ -14,6 +14,7 @@ from app.adapters.base import LoginExpired, RiskSignalError, SourceAdapter, Trac
 from app.adapters.legacy_audioget import audioget as legacy
 from app.config import AppConfig
 from app.db.repo import Database
+from app.engine.abs_chapters import append_abs_chapters, find_abs_item
 from app.engine.library import finalize_book_dir
 from app.engine.manifest import (
     apply_skip_rules,
@@ -153,6 +154,16 @@ class TaskRunner:
         self.now_dt_fn = now_dt_fn or (lambda: datetime.now(SH_TZ))
         self._speed_lock = threading.Lock()
         self._speed_stats: Dict[str, Dict[str, Any]] = {}
+        self._risk_lock = threading.Lock()
+        self._source_risk_ctrls: Dict[str, RiskController] = {}
+
+    def _get_risk_controller(self, source: str) -> RiskController:
+        with self._risk_lock:
+            ctrl = self._source_risk_ctrls.get(source)
+            if ctrl is None:
+                ctrl = RiskController()
+                self._source_risk_ctrls[source] = ctrl
+            return ctrl
 
     def get_speed_snapshot(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self._speed_lock:
@@ -232,7 +243,9 @@ class TaskRunner:
         ) or str(task.get("title") or album_id)
         narrator_str = str(task.get("narrator") or "")
 
-        out_dir = self.path_guard.assert_writable(task["output_dir"], zone="staging")
+        # Incremental subscription tasks append in-place inside library_root; download tasks write staging_root
+        write_zone = "any_writable" if task.get("task_type") == "incremental" else "staging"
+        out_dir = self.path_guard.assert_writable(task["output_dir"], zone=write_zone)
         out_dir.mkdir(parents=True, exist_ok=True)
 
         book_meta: Dict[str, Any] = {}
@@ -295,16 +308,20 @@ class TaskRunner:
         self.db.upsert_task_episodes(task_id, manifest["episodes"])
         self.db.update_task(task_id, total_episodes=len(manifest["episodes"]))
 
-        # Wire quota fetch counter if adapter supports it
+        # Wire quota fetch counter if adapter supports it (multi-task safe)
+        add_fetch_cb = getattr(adapter, "add_fetch_callback", None)
+        remove_fetch_cb = getattr(adapter, "remove_fetch_callback", None)
         set_fetch_cb = getattr(adapter, "set_fetch_callback", None)
-        if callable(set_fetch_cb):
-            set_fetch_cb(
-                lambda n: self.db.increment_quota(
-                    source, fetch_delta=n, usage_date=self._current_usage_date()
-                )
-            )
+        fetch_cb_id: Optional[int] = None
+        cb_fn = lambda n: self.db.increment_quota(
+            source, fetch_delta=n, usage_date=self._current_usage_date()
+        )
+        if callable(add_fetch_cb) and callable(remove_fetch_cb):
+            fetch_cb_id = add_fetch_cb(cb_fn)
+        elif callable(set_fetch_cb):
+            set_fetch_cb(cb_fn)
 
-        risk_ctrl = RiskController()
+        risk_ctrl = self._get_risk_controller(source)
         done_this_run = 0
         run_started_mono = time.monotonic()
         consecutive_ep_fails: Dict[str, int] = {}
@@ -861,6 +878,33 @@ class TaskRunner:
                     self._log(task_id, f"已自动入库至：{final_output_dir}")
                 except Exception as fin_ex:
                     self._log(task_id, f"自动入库未执行（文件仍保留在下载目录）：{fin_ex}", level="WARNING")
+            if final_status == "done" and task.get("task_type") == "incremental" and task.get("book_id"):
+                try:
+                    self.db.update_book(str(task["book_id"]), last_ep_count=total_cnt)
+                    abs_cfg = (self.config.get_settings().get("abs") or {}) if self.config else {}
+                    abs_sec = (self.config.get_secrets().get("abs") or {}) if self.config else {}
+                    if done_this_run > 0 and abs_cfg.get("enabled") and abs_cfg.get("url") and abs_sec.get("token"):
+                        bk = self.db.get_book(str(task["book_id"]))
+                        item_id = str((bk or {}).get("abs_item_id") or "").strip()
+                        if not item_id:
+                            item_id = find_abs_item(
+                                str(abs_cfg["url"]),
+                                str(abs_sec["token"]),
+                                title=clean_book,
+                                library_dir=final_output_dir,
+                            ) or ""
+                            if item_id and bk:
+                                self.db.update_book(bk["id"], abs_item_id=item_id)
+                        if item_id and self.config:
+                            abs_res = append_abs_chapters(
+                                str(abs_cfg["url"]),
+                                str(abs_sec["token"]),
+                                item_id,
+                                backup_dir=self.config.data_dir / "abs_backups",
+                            )
+                            self._log(task_id, f"ABS 章节同步：{abs_res.get('message')}")
+                except Exception as abs_ex:
+                    self._log(task_id, f"ABS 章节自动追加失败（不影响音频文件）：{abs_ex}", level="WARNING")
             self.db.update_task(
                 task_id,
                 status=final_status,
@@ -890,7 +934,9 @@ class TaskRunner:
         finally:
             with self._speed_lock:
                 self._speed_stats.pop(task_id, None)
-            if callable(set_fetch_cb):
+            if fetch_cb_id is not None and callable(remove_fetch_cb):
+                remove_fetch_cb(fetch_cb_id)
+            elif callable(set_fetch_cb):
                 set_fetch_cb(None)
 
     def _pause_daily_quota(

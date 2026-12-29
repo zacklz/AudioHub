@@ -331,15 +331,38 @@ def retry_task(
     task = container.db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
+    # Protect finalized library & PT files from destructive retry/deletion
+    if task.get("output_dir"):
+        out_path = Path(task["output_dir"])
+        if container.path_guard.is_pt_path(out_path):
+            raise HTTPException(status_code=403, detail="PT 目录受保种只读保护，禁止重下修改")
+        in_staging = False
+        try:
+            container.path_guard.assert_writable(out_path, zone="staging")
+            in_staging = True
+        except Exception:
+            in_staging = False
+        if not in_staging and task.get("task_type") != "incremental":
+            raise HTTPException(
+                status_code=400,
+                detail="该任务已入库至正式听书库，为保护库内文件禁止直接重下覆盖；如需追更请使用「订阅续更」",
+            )
+
     reset_count = container.db.reset_episode_attempts(task_id, ep_indices=body.episodes)
-    # Also reset .manifest.json on disk & delete old file when retrying specific episodes
+    # Also reset .manifest.json on disk & delete old file ONLY when inside staging (never delete library files)
     if task.get("output_dir"):
         out_path = Path(task["output_dir"])
         if out_path.is_dir():
+            is_staging = False
+            try:
+                container.path_guard.assert_writable(out_path, zone="staging")
+                is_staging = True
+            except Exception:
+                is_staging = False
             manifest_reset = reset_manifest_episodes(
                 out_path,
                 ep_indices=body.episodes,
-                remove_files=bool(body.episodes),
+                remove_files=bool(body.episodes) and is_staging,
             )
             reset_count = max(reset_count, manifest_reset)
     container.db.update_task(task_id, status="created", pause_reason=None, next_resume_at=None, last_error=None)

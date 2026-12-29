@@ -68,12 +68,17 @@
               <td style="white-space:nowrap">
                 <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
                   <button
+                    class="btn btn-sm btn-primary"
+                    :disabled="organizing || deleting || finalizing"
+                    @click="finalizeOne(it)"
+                  >一键入库</button>
+                  <button
                     v-if="it.has_manifest"
                     class="btn btn-sm"
-                    :disabled="organizing || deleting"
+                    :disabled="organizing || deleting || finalizing"
                     @click="organizeOne(it)"
                   >整理命名/元数据</button>
-                  <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing" @click="deleteOne(it)">
+                  <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing || finalizing" @click="deleteOne(it)">
                     删除文件
                   </button>
                 </div>
@@ -109,12 +114,17 @@
           </label>
           <div class="btn-row mt-2" style="justify-content:flex-end">
             <button
+              class="btn btn-sm btn-primary"
+              :disabled="organizing || deleting || finalizing"
+              @click="finalizeOne(it)"
+            >一键入库</button>
+            <button
               v-if="it.has_manifest"
               class="btn btn-sm"
-              :disabled="organizing || deleting"
+              :disabled="organizing || deleting || finalizing"
               @click="organizeOne(it)"
             >整理命名/元数据</button>
-            <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing" @click="deleteOne(it)">
+            <button class="btn btn-sm btn-danger-outline" :disabled="deleting || organizing || finalizing" @click="deleteOne(it)">
               删除本地文件
             </button>
           </div>
@@ -134,6 +144,7 @@ const root = ref('')
 const selectedNames = ref([])
 const deleting = ref(false)
 const organizing = ref(false)
+const finalizing = ref(false)
 
 const selectedSet = computed(() => new Set(selectedNames.value))
 const allSelected = computed(() => items.value.length > 0 && selectedNames.value.length === items.value.length)
@@ -189,6 +200,20 @@ async function deleteBatch() {
     showToast(`批量删除失败：${e.message}`, 'err')
   } finally {
     deleting.value = false
+  }
+}
+
+async function finalizeOne(it) {
+  if (!window.confirm(`确定将「${it.name}」移入正式听书库并登记书目吗？（同卷原子移动，不会重新下载）`)) return
+  finalizing.value = true
+  try {
+    const res = await api.post(`/api/downloads/${encodeURIComponent(it.name)}/finalize`)
+    showToast(`已入库至：${res.library_dir}`, 'ok')
+    await load()
+  } catch (e) {
+    showToast(`入库失败：${e.message}`, 'err')
+  } finally {
+    finalizing.value = false
   }
 }
 

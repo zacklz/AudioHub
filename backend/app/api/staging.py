@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_container, require_auth
+from app.engine.library import finalize_book_dir
 from app.engine.manifest import count_completed, load_manifest, save_manifest
 from app.engine.metadata import embed_audio_metadata, fetch_and_write_book_metadata
 from app.engine.naming import clean_book_title, clean_episode_title, render_episode_base, render_folder_name
@@ -260,3 +261,69 @@ def organize_downloads(body: OrganizeDownloadsRequest, request: Request) -> Dict
     container = get_container(request)
     results = [_organize_download_folder(container, n, embed_tags=body.embed_tags) for n in body.names]
     return {"results": results, "count": len(results)}
+
+
+@downloads_router.post("/{folder_name}/finalize")
+@router.post("/{folder_name}/finalize")
+def finalize_download_folder(folder_name: str, request: Request) -> Dict[str, Any]:
+    """Manually move a completed staging book directory into library_root and register in books table."""
+    clean = str(folder_name or "").strip()
+    if not clean or clean in (".", "..") or "/" in clean or "\\" in clean:
+        raise HTTPException(status_code=400, detail=f"非法目录名：{folder_name}")
+    container = get_container(request)
+    pg = container.path_guard
+    try:
+        src_dir = pg.assert_writable(pg.staging_root / clean, zone="staging")
+    except PathSecurityError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    if not src_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"目录不存在：{clean}")
+
+    src_str = str(src_dir)
+    linked_tasks = [
+        t for t in container.db.list_tasks(limit=200)
+        if str(t.get("output_dir") or "") == src_str
+    ]
+    for t in linked_tasks:
+        if t.get("status") in ("running", "reconciling", "probing"):
+            raise HTTPException(status_code=409, detail=f"目录「{clean}」有正在进行的任务，请等待完成或暂停后再入库")
+
+    manifest = load_manifest(src_dir)
+    try:
+        dst_dir = finalize_book_dir(pg, src_dir)
+    except FileExistsError as ex:
+        raise HTTPException(status_code=409, detail=str(ex))
+    except Exception as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+
+    settings = container.config.get_settings()
+    naming_tmpl = str(settings.get("naming_template") or "{index:04d} - {title}")
+    title = clean.rsplit(" - ", 1)[0].strip() if " - " in clean else clean
+    narrator = clean.rsplit(" - ", 1)[1].strip() if " - " in clean else ""
+    src_name = str((manifest or {}).get("source") or "local")
+    album_id = str((manifest or {}).get("album_id") or "")
+    skip_idx = [int(i) for i in ((manifest or {}).get("skipped") or [])]
+    if linked_tasks:
+        title = str(linked_tasks[0].get("title") or title)
+        narrator = str(linked_tasks[0].get("narrator") or narrator)
+        src_name = str(linked_tasks[0].get("source") or src_name)
+        album_id = str(linked_tasks[0].get("album_id") or album_id)
+
+    book = container.db.upsert_book(
+        title=title,
+        narrator=narrator,
+        source=src_name,
+        album_id=album_id,
+        library_dir=str(dst_dir),
+        manifest_linked=manifest is not None,
+        skip_indices=skip_idx,
+        naming_template=naming_tmpl,
+    )
+    if manifest:
+        done_cnt, total_cnt = count_completed(manifest)
+        container.db.update_book(book["id"], last_ep_count=max(done_cnt, total_cnt))
+    for t in linked_tasks:
+        container.db.update_task(t["id"], output_dir=str(dst_dir), book_id=book["id"])
+
+    logger.info("[downloads] finalized '%s' -> '%s'", clean, dst_dir)
+    return {"ok": True, "library_dir": str(dst_dir), "book": container.db.get_book(book["id"])}

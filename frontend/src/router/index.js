@@ -8,6 +8,8 @@ import TasksView from '../views/TasksView.vue'
 import TaskDetailView from '../views/TaskDetailView.vue'
 import AccountsView from '../views/AccountsView.vue'
 import StagingView from '../views/StagingView.vue'
+import SubscriptionsView from '../views/SubscriptionsView.vue'
+import ScraperView from '../views/ScraperView.vue'
 import EventsView from '../views/EventsView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import AboutView from '../views/AboutView.vue'
@@ -21,6 +23,8 @@ const routes = [
   { path: '/accounts', name: 'accounts', component: AccountsView, meta: { title: '账号健康' } },
   { path: '/staging', name: 'staging', component: StagingView, meta: { title: '已下载' } },
   { path: '/downloads', name: 'downloads', component: StagingView, meta: { title: '已下载' } },
+  { path: '/subscriptions', name: 'subscriptions', component: SubscriptionsView, meta: { title: '书库与续更' } },
+  { path: '/scraper', name: 'scraper', component: ScraperView, meta: { title: '本地刮削整理' } },
   { path: '/events', name: 'events', component: EventsView, meta: { title: '事件日志' } },
   { path: '/settings', name: 'settings', component: SettingsView, meta: { title: '系统设置' } },
   { path: '/about', name: 'about', component: AboutView, meta: { title: '关于' } },

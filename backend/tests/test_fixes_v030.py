@@ -310,16 +310,18 @@ def test_system_about_and_check_update_endpoints(tmp_env, monkeypatch):
 
     def fake_gh(url, timeout=8):
         if url.endswith("/releases/latest"):
-            return {"tag_name": "v0.4.0", "name": "v0.4.0", "body": "新增功能", "html_url": "https://github.com/zacklz/AudioHub/releases/tag/v0.4.0"}
+            return {"tag_name": "v0.9.0", "name": "v0.9.0", "body": "新增功能", "html_url": "https://github.com/zacklz/AudioHub/releases/tag/v0.9.0"}
         return {"sha": "def567890", "commit": {"message": "feat: update", "committer": {"date": "2026-12-23T07:00:00Z"}}}
 
     monkeypatch.setattr("app.api.system._fetch_github_json", fake_gh)
+
+    from app.main import APP_VERSION
 
     with TestClient(app) as client:
         r_about = client.get("/api/system/about", headers=hdrs)
         assert r_about.status_code == 200
         j_about = r_about.json()
-        assert j_about["version"] == "0.3.0"
+        assert j_about["version"] == APP_VERSION
         assert j_about["commit"] == "abc1234"
         assert j_about["hot_update_supported"] is False
         assert "github.com/zacklz/AudioHub" in j_about["repo_url"]
@@ -327,7 +329,7 @@ def test_system_about_and_check_update_endpoints(tmp_env, monkeypatch):
         r_upd = client.get("/api/system/check-update", headers=hdrs)
         assert r_upd.status_code == 200
         j_upd = r_upd.json()
-        assert j_upd["latest_version"] == "0.4.0"
+        assert j_upd["latest_version"] == "0.9.0"
         assert j_upd["has_release_update"] is True
         assert j_upd["has_commit_update"] is True
         assert j_upd["update_available"] is True

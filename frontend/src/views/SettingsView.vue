@@ -70,6 +70,11 @@
           <label>磁盘低空间告警阈值（GB）</label>
           <input v-model.number="settings.disk_low_space_gb" type="number" min="10" class="input" />
         </div>
+        <div class="field">
+          <label>连载续更每日检查时间（10~23 时）</label>
+          <input v-model.number="settings.subscription_check_hour" type="number" min="10" max="23" class="input" />
+          <div class="field-hint">默认每天 10:15 检查全部已订阅连载（避开上午 10 点前）</div>
+        </div>
       </div>
       <div class="mt-3" style="display:flex;flex-direction:column;gap:8px">
         <label class="checkbox-row">
@@ -257,6 +262,37 @@
       </div>
     </div>
 
+    <!-- Audiobookshelf Optional Chapter Sync -->
+    <div class="card">
+      <div class="card-title">
+        <span>Audiobookshelf 章节自动追加（可选 · 默认关闭）</span>
+        <div style="display:flex;align-items:center;gap:10px">
+          <label class="checkbox-row"><input type="checkbox" v-model="settings.abs.enabled" /> 启用</label>
+          <button class="btn btn-sm" :disabled="testingAbs" @click="testAbsConn">
+            {{ testingAbs ? '测试中…' : '测试 ABS 连接' }}
+          </button>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label>ABS 服务地址</label>
+          <input v-model="settings.abs.url" class="input" placeholder="http://192.168.31.223:3030" />
+        </div>
+        <div class="field">
+          <label>ABS API Token（留空不修改）</label>
+          <input
+            v-model="secretInputs.abs_token"
+            type="password"
+            class="input"
+            :placeholder="masked.abs_token ? `已配置（${masked.abs_token}）` : '请输入 ABS API Token'"
+          />
+        </div>
+      </div>
+      <div class="field-hint mt-2">
+        连载续更完成或在「书库与续更」手动点击 ABS 补章时，会自动备份旧章节 JSON 后按新增音轨追加章节，且<strong>绝不触发库重扫</strong>。
+      </div>
+    </div>
+
     <!-- Agent API Access -->
     <div class="card">
       <div class="card-title">
@@ -301,6 +337,7 @@ import ConcurrencyWarningModal from '../components/ConcurrencyWarningModal.vue'
 const saving = ref(false)
 const showConcurrencyWarn = ref(false)
 const testing = ref(false)
+const testingAbs = ref(false)
 const testResult = ref(null)
 const rotatingKey = ref(false)
 const newlyRotatedKey = ref('')
@@ -327,12 +364,14 @@ const settings = reactive({
   naming_template: '{index:04d} - {title}',
   folder_template: '{title} - {narrator}',
   default_risk_profile: 'conservative',
+  subscription_check_hour: 10,
   global_max_concurrency: 2,
   allow_same_source_concurrency: false,
   qq_daily_limit: 1500,
   trial_min_duration_sec: 180,
   transcode_max_kbps: 320,
   disk_low_space_gb: 50,
+  abs: { enabled: false, url: '' },
   notifications: {
     wecom_app: {
       enabled: false,
@@ -394,17 +433,20 @@ const secretInputs = reactive({
   wecom_corpsecret: '',
   wecom_bot_url: '',
   generic_webhook_secret: '',
+  abs_token: '',
 })
 
 const masked = reactive({
   wecom_corpsecret: '',
   wecom_bot_url: '',
   generic_webhook_secret: '',
+  abs_token: '',
 })
 
 function applyResponse(res) {
   const s = res.settings || {}
   Object.assign(settings, s, {
+    abs: { ...settings.abs, ...(s.abs || {}) },
     notifications: {
       wecom_app: { ...settings.notifications.wecom_app, ...(s.notifications?.wecom_app || {}) },
       wecom_bot: { ...settings.notifications.wecom_bot, ...(s.notifications?.wecom_bot || {}) },
@@ -416,6 +458,7 @@ function applyResponse(res) {
   masked.wecom_corpsecret = sec.notifications?.wecom_app?.corpsecret || ''
   masked.wecom_bot_url = sec.notifications?.wecom_bot?.webhook_url || ''
   masked.generic_webhook_secret = sec.notifications?.generic_webhook?.secret || ''
+  masked.abs_token = sec.abs?.token || ''
 }
 
 const accountForm = reactive({
@@ -525,6 +568,9 @@ async function save() {
       secretsPatch.notifications = secretsPatch.notifications || {}
       secretsPatch.notifications.generic_webhook = { secret: secretInputs.generic_webhook_secret.trim() }
     }
+    if (secretInputs.abs_token.trim()) {
+      secretsPatch.abs = { token: secretInputs.abs_token.trim() }
+    }
 
     const res = await api.put('/api/settings', {
       settings: JSON.parse(JSON.stringify(settings)),
@@ -535,6 +581,7 @@ async function save() {
     secretInputs.wecom_corpsecret = ''
     secretInputs.wecom_bot_url = ''
     secretInputs.generic_webhook_secret = ''
+    secretInputs.abs_token = ''
     showToast('设置已保存', 'ok')
   } catch (e) {
     showToast(`保存失败：${e.message}`, 'err')
@@ -556,6 +603,19 @@ async function sendTestNotify() {
     showToast(e.message, 'err')
   } finally {
     testing.value = false
+  }
+}
+
+async function testAbsConn() {
+  testingAbs.value = true
+  try {
+    const res = await api.post('/api/settings/test-abs')
+    const n = (res.libraries || []).length
+    showToast(`ABS 连接正常，检测到 ${n} 个媒体库`, 'ok')
+  } catch (e) {
+    showToast(`ABS 连接失败：${e.message}`, 'err')
+  } finally {
+    testingAbs.value = false
   }
 }
 

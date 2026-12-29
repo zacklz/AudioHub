@@ -26,7 +26,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "trial_sample_count": 3,
     "trial_min_duration_sec": 180,
     "default_risk_profile": "conservative",
-    "risk_overrides": {},
+    "subscription_check_hour": 10,
     "notifications": {
         "wecom_app": {
             "enabled": False,
@@ -47,11 +47,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "abs": {
         "enabled": False,
         "url": "",
-    },
-    "pt": {
-        "enabled": False,
-        "mp_base": "",
-        "qb_base": "",
     },
     "disk_low_space_gb": 50,
 }
@@ -87,11 +82,6 @@ DEFAULT_SECRETS: Dict[str, Any] = {
     },
     "abs": {
         "token": "",
-    },
-    "pt": {
-        "mp_token": "",
-        "qb_user": "",
-        "qb_password": "",
     },
 }
 

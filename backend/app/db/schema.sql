@@ -12,6 +12,11 @@ CREATE TABLE IF NOT EXISTS books (
     skip_indices_json TEXT NOT NULL DEFAULT '[]',
     naming_template TEXT NOT NULL DEFAULT '{index:04d} - {title}',
     is_subscribed INTEGER NOT NULL DEFAULT 0,
+    last_checked_at TEXT,
+    last_ep_count INTEGER NOT NULL DEFAULT 0,
+    last_new_count INTEGER NOT NULL DEFAULT 0,
+    last_check_error TEXT,
+    abs_item_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

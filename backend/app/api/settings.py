@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app.api.deps import get_container, require_auth
+from app.engine.abs_chapters import test_abs_connection
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(require_auth)])
 
@@ -56,7 +57,19 @@ def update_settings(body: SettingsUpdateRequest, request: Request) -> Dict[str, 
                 raise HTTPException(status_code=400, detail="QQ音乐每日下载配额必须是整数")
             new_qq_limit = max(500, min(3000, raw_lim))
             patch_settings["qq_daily_limit"] = new_qq_limit
+        sub_hour_changed = False
+        if "subscription_check_hour" in patch_settings and patch_settings["subscription_check_hour"] is not None:
+            try:
+                raw_hr = int(patch_settings["subscription_check_hour"])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="连载检查小时必须是整数（10~23）")
+            patch_settings["subscription_check_hour"] = max(10, min(23, raw_hr))
+            sub_hour_changed = True
         container.config.update_settings(patch_settings)
+        if sub_hour_changed:
+            resched = getattr(container.scheduler, "reschedule_subscriptions", None)
+            if callable(resched):
+                resched()
         if new_qq_limit is not None:
             for t in container.db.list_tasks(limit=200):
                 if (
@@ -99,3 +112,14 @@ def test_notify(request: Request) -> Dict[str, Any]:
         {"message": "这是一条来自 Audio Hub 的测试通知（验证推送链路）"},
         severity="info",
     )
+
+
+@router.post("/test-abs")
+def test_abs(request: Request) -> Dict[str, Any]:
+    container = get_container(request)
+    abs_cfg = container.config.get_settings().get("abs") or {}
+    abs_sec = container.config.get_secrets().get("abs") or {}
+    try:
+        return test_abs_connection(str(abs_cfg.get("url") or ""), str(abs_sec.get("token") or ""))
+    except Exception as ex:
+        raise HTTPException(status_code=502, detail=str(ex))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import secrets
 import threading
 import time
@@ -57,11 +58,26 @@ class LoginRateLimiter:
 _LOGIN_LIMITER = LoginRateLimiter()
 
 
+def _is_trusted_proxy(host: str) -> bool:
+    if not host or host in ("localhost", "testclient"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback
+    except ValueError:
+        return False
+
+
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    if fwd:
-        return fwd
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy(peer):
+        real_ip = (request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip
+        xff = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        if xff:
+            return xff[-1]
+    return peer
 
 
 class LoginRequest(BaseModel):
@@ -84,10 +100,9 @@ class UpdateCredentialsRequest(BaseModel):
 def auth_status(request: Request) -> Dict[str, Any]:
     container = get_container(request)
     needs = container.config.needs_auth_setup()
-    username = str((container.config.get_secrets().get("auth") or {}).get("username") or "admin")
     return {
         "needs_setup": needs,
-        "username_hint": "" if needs else username,
+        "username_hint": "",
     }
 
 
@@ -199,8 +214,11 @@ def update_credentials(
     if len(patch) == 1:
         raise HTTPException(status_code=400, detail="请至少填写新的用户名或新密码")
 
+    # Rotate session_secret whenever username or password changes so old cookies immediately expire
+    new_session_secret = secrets.token_hex(32)
+    patch["session_secret"] = new_session_secret
     container.config.update_secrets({"auth": patch})
-    token = sign_session_token(str(auth_sec.get("session_secret") or ""), username=new_user)
+    token = sign_session_token(new_session_secret, username=new_user)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,

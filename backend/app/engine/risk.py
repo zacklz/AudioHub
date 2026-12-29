@@ -5,7 +5,7 @@ from dataclasses import dataclass, asdict
 from typing import Any, Dict, List, Optional
 
 # Strictly solidified PRD §5.3 defaults (DO NOT speed up without explicit user approval)
-RISK_SIGNAL_KEYWORDS = ("1001", "3005", "系统繁忙", "频繁", "风控", "freq", "risk")
+RISK_SIGNAL_KEYWORDS = ("ret=1001", "ret=3005", "系统繁忙", "频繁", "风控", "freq", "risk")
 COOLDOWN_SCHEDULE_SEC: List[int] = [120, 240, 480, 900]
 
 

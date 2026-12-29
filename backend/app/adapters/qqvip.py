@@ -65,16 +65,31 @@ class QqvipAdapter(SourceAdapter):
         self.config = config
         self._clock = clock
         self._musicu_fn = musicu_fn
+        self._cache_lock = threading.RLock()
         self._catalog: Dict[str, Dict[str, Any]] = {}
         self._pending: List[str] = []
         self._links: Dict[str, Dict[str, Any]] = {}
         self._guid = uuid.uuid4().hex
         self._qr_lock = threading.Lock()
         self._qr_sessions: Dict[str, Dict[str, Any]] = {}
+        self._cb_seq = 0
+        self._fetch_callbacks: Dict[int, Callable[[int], None]] = {}
         self._on_fetch_callback: Optional[Callable[[int], None]] = None
 
     def set_fetch_callback(self, cb: Optional[Callable[[int], None]]) -> None:
-        self._on_fetch_callback = cb
+        with self._cache_lock:
+            self._on_fetch_callback = cb
+
+    def add_fetch_callback(self, cb: Callable[[int], None]) -> int:
+        with self._cache_lock:
+            self._cb_seq += 1
+            cid = self._cb_seq
+            self._fetch_callbacks[cid] = cb
+            return cid
+
+    def remove_fetch_callback(self, cid: int) -> None:
+        with self._cache_lock:
+            self._fetch_callbacks.pop(cid, None)
 
     def _musicu(self, body: Dict[str, Any]) -> Dict[str, Any]:
         if self._musicu_fn is not None:
@@ -173,7 +188,8 @@ class QqvipAdapter(SourceAdapter):
                 break
             time.sleep(0.5)
 
-        self._catalog = {str(s["mid"]): s for s in songs if s.get("mid")}
+        with self._cache_lock:
+            self._catalog.update({str(s["mid"]): s for s in songs if s.get("mid")})
         album_names = {(s.get("album") or {}).get("name") for s in songs}
         album_title = next((n for n in album_names if n), "")
         out: List[TrackInfo] = []
@@ -200,34 +216,37 @@ class QqvipAdapter(SourceAdapter):
 
     def ensure_catalog(self, album_id: str, track_ids: Optional[List[str]] = None) -> None:
         """Warm in-memory _catalog on resume/restart when manifest was loaded from disk."""
-        need = (
-            any(str(tid) not in self._catalog for tid in track_ids)
-            if track_ids
-            else not self._catalog
-        )
+        with self._cache_lock:
+            need = (
+                any(str(tid) not in self._catalog for tid in track_ids)
+                if track_ids
+                else not self._catalog
+            )
         if need:
             self.episodes(album_id)
 
     def plan(self, track_ids: List[str]) -> None:
         """Retain ONLY tracks that are pending in this round AND have not expired."""
-        self._pending = [str(i) for i in track_ids]
-        keep = set(self._pending)
-        now = self._clock()
-        self._links = {
-            k: v
-            for k, v in self._links.items()
-            if k in keep and "url" in v and (now - v["t"] <= self.LINK_TTL)
-        }
+        with self._cache_lock:
+            self._pending = [str(i) for i in track_ids]
+            keep = set(self._pending)
+            now = self._clock()
+            self._links = {
+                k: v
+                for k, v in self._links.items()
+                if k in keep and "url" in v and (now - v["t"] <= self.LINK_TTL)
+            }
 
     def _fetch_links(self, ids: List[str]) -> Dict[str, Dict[str, Any]]:
         if not ids:
             return {}
         cred = self._cred()
-        files: List[str] = []
-        for mid in ids:
-            f = (self._catalog.get(mid) or {}).get("file") or {}
-            prefix = "M800" if f.get("size_320mp3") else "M500"
-            files.append(f"{prefix}{mid}{mid}.mp3")
+        with self._cache_lock:
+            files = []
+            for mid in ids:
+                f = (self._catalog.get(mid) or {}).get("file") or {}
+                prefix = "M800" if f.get("size_320mp3") else "M500"
+                files.append(f"{prefix}{mid}{mid}.mp3")
         r = self._musicu(
             {
                 "comm": {
@@ -258,9 +277,14 @@ class QqvipAdapter(SourceAdapter):
                 },
             }
         )
-        if self._on_fetch_callback:
+        with self._cache_lock:
+            cbs = list(self._fetch_callbacks.values())
+            if self._on_fetch_callback:
+                cbs.append(self._on_fetch_callback)
+        if cbs:
+            # Invoke once (prefer latest registered callback so concurrent tasks don't double-count)
             try:
-                self._on_fetch_callback(len(ids))
+                cbs[-1](len(ids))
             except Exception:
                 pass
         mod = r.get("music.vkey.GetVkey.UrlGetVkey") or {}
@@ -294,28 +318,43 @@ class QqvipAdapter(SourceAdapter):
 
     def track_url(self, track_id: str, force_refresh: bool = False) -> TrackDownloadInfo:
         track_id = str(track_id)
-        if track_id not in self._catalog:
-            raise RuntimeError(f"曲库里没有这首(id={track_id})，请刷新曲目表")
-        if force_refresh:
-            self._links.pop(track_id, None)
-            self._links.update(self._fetch_links([track_id]))
-        else:
-            cached = self._links.get(track_id)
-            if cached and "url" in cached and (self._clock() - cached["t"] > self.LINK_TTL):
+        with self._cache_lock:
+            if track_id not in self._catalog:
+                raise RuntimeError(f"曲库里没有这首(id={track_id})，请刷新曲目表")
+            if force_refresh:
                 self._links.pop(track_id, None)
-                cached = None
-            if cached is None:
-                pool = self._pending if track_id in self._pending else [track_id]
-                batch = [i for i in pool if i not in self._links][: self.LINK_BATCH]
-                self._links.update(self._fetch_links(batch))
-                if track_id not in self._links:
-                    self._links.update(self._fetch_links([track_id]))
+                batch = [track_id]
+                need_fetch = True
+            else:
+                cached = self._links.get(track_id)
+                if cached and "url" in cached and (self._clock() - cached["t"] > self.LINK_TTL):
+                    self._links.pop(track_id, None)
+                    cached = None
+                if cached is None:
+                    pool = self._pending if track_id in self._pending else [track_id]
+                    batch = [i for i in pool if i not in self._links][: self.LINK_BATCH]
+                    if track_id not in batch:
+                        batch = [track_id]
+                    need_fetch = True
+                else:
+                    batch = []
+                    need_fetch = False
 
-        res = self._links[track_id]
+        if need_fetch:
+            fetched = self._fetch_links(batch)
+            with self._cache_lock:
+                self._links.update(fetched)
+                if track_id not in self._links:
+                    extra = self._fetch_links([track_id])
+                    self._links.update(extra)
+
+        with self._cache_lock:
+            res = self._links[track_id]
+            cat_entry = self._catalog.get(track_id) or {}
         if "error" in res:
             raise RuntimeError(res["error"])
-        f = (self._catalog.get(track_id) or {}).get("file") or {}
-        interval = (self._catalog.get(track_id) or {}).get("interval")
+        f = cat_entry.get("file") or {}
+        interval = cat_entry.get("interval")
         size = int(f.get("size_320mp3") or f.get("size_128mp3") or 0)
         return TrackDownloadInfo(
             url=res["url"],

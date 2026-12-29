@@ -1,0 +1,483 @@
+<template>
+  <div>
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">本地刮削整理</h1>
+        <p class="page-subtitle">浏览本地其他途径下载的有声书，联网匹配元数据后通过硬链接 / 移动 / 复制整理入库</p>
+      </div>
+      <div class="btn-row">
+        <button v-if="scanned" class="btn" @click="resetSelection">重新选目录</button>
+        <button class="btn" @click="browse(browseData.current_rel)">刷新目录</button>
+      </div>
+    </div>
+
+    <div v-if="execResult" class="banner banner-ok mb-3">
+      整理入库成功：<strong>{{ execResult.target_folder }}</strong>（模式：{{ modeLabel(execResult.mode) }}，共处理
+      <strong>{{ execResult.processed_count }}</strong> 集<template v-if="execResult.tagged_count">，写入标签 {{ execResult.tagged_count }} 集</template>）
+      <span v-if="execResult.tags_skipped_for_hardlink"> · 硬链接模式已自动跳过修改音频标签以保护源文件哈希</span>
+      <router-link to="/subscriptions" class="small" style="margin-left:10px;text-decoration:underline">查看书库 →</router-link>
+    </div>
+
+    <!-- Step 1: Browse local directory -->
+    <div v-if="!scanned" class="card">
+      <div class="card-title">
+        <span>第一步：选择待整理的本地目录</span>
+        <div class="btn-row">
+          <button
+            v-for="sc in browseData.shortcuts || []"
+            :key="sc.label"
+            class="btn btn-sm"
+            :class="browseData.current_rel === sc.rel_path ? 'btn-primary' : ''"
+            @click="browse(sc.rel_path)"
+          >
+            {{ sc.label }}
+          </button>
+        </div>
+      </div>
+
+      <div class="banner banner-info mb-3" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          当前位置：<code>{{ browseData.media_root }}{{ browseData.current_rel ? '/' + browseData.current_rel : '' }}</code>
+          <span v-if="browseData.is_pt_protected" class="badge badge-warn" style="margin-left:8px">PT 保种只读保护</span>
+        </div>
+        <div class="btn-row">
+          <button v-if="browseData.parent_rel !== null" class="btn btn-sm" @click="browse(browseData.parent_rel)">
+            ↑ 返回上级
+          </button>
+          <button
+            v-if="browseData.current_rel && browseData.current_audio_count > 0"
+            class="btn btn-sm btn-primary"
+            :disabled="scanning"
+            @click="scanFolder(browseData.current_rel)"
+          >
+            {{ scanning ? '扫描中…' : `整理当前目录（${browseData.current_audio_count} 音频）` }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="browsing" class="empty-state">读取目录中…</div>
+      <div v-else-if="!(browseData.entries || []).length" class="empty-state">该目录下没有子文件夹</div>
+      <div v-else class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>目录名</th>
+              <th>音频文件</th>
+              <th>体积</th>
+              <th>属性</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="ent in browseData.entries" :key="ent.rel_path">
+              <td>
+                <strong>{{ ent.name }}</strong>
+              </td>
+              <td class="small">{{ ent.audio_count }} 个</td>
+              <td class="small">{{ formatBytes(ent.size_bytes) }}</td>
+              <td>
+                <span v-if="ent.is_library_root" class="badge badge-brand">正式听书库</span>
+                <span v-else-if="ent.is_pt_protected" class="badge badge-warn">PT 只读（可硬链/复制）</span>
+                <span v-else-if="ent.same_fs_as_library" class="badge badge-ok">同卷（支持硬链）</span>
+                <span v-else class="badge badge-muted">跨卷</span>
+              </td>
+              <td style="white-space:nowrap">
+                <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
+                  <button v-if="ent.has_subdirs && !ent.is_library_root" class="btn btn-sm" @click="browse(ent.rel_path)">
+                    进入目录
+                  </button>
+                  <button
+                    v-if="!ent.is_library_root && ent.audio_count > 0"
+                    class="btn btn-sm btn-primary"
+                    :disabled="scanning"
+                    @click="scanFolder(ent.rel_path)"
+                  >
+                    选择并刮削
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Step 2 & 3: Metadata Scrape + Mode & File Preview -->
+    <template v-else>
+      <div class="grid-2">
+        <!-- Left: Online Metadata Search -->
+        <div class="card" style="margin-top:0">
+          <div class="card-title">
+            <span>第二步：联网刮削元数据（可选）</span>
+            <span class="small muted">源：{{ scanned.folder_name }}</span>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:12px">
+            <input
+              v-model="matchKeyword"
+              class="input"
+              placeholder="输入书名搜索喜马拉雅 / QQ / 酷我元数据"
+              @keyup.enter="searchMatch"
+            />
+            <button class="btn btn-primary" style="flex-shrink:0" :disabled="matching" @click="searchMatch">
+              {{ matching ? '搜索中…' : '联网匹配' }}
+            </button>
+          </div>
+
+          <div v-if="!matchCandidates.length && !matching" class="empty-state" style="padding:20px">
+            点击「联网匹配」自动获取封面、简介、作者、演播与年份，或直接在右侧手动填写
+          </div>
+
+          <div v-else style="display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto">
+            <div
+              v-for="c in matchCandidates"
+              :key="`${c.source}:${c.id}`"
+              style="display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:10px"
+            >
+              <img
+                v-if="c.cover_url"
+                :src="c.cover_url"
+                alt=""
+                style="width:44px;height:44px;border-radius:6px;object-fit:cover;flex-shrink:0"
+              />
+              <div style="flex:1;min-width:0">
+                <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  {{ c.clean_title || c.title }}
+                </div>
+                <div class="small muted">
+                  <span class="badge badge-info" style="margin-right:4px">{{ sourceLabel(c.source) }}</span>
+                  {{ c.narrator || '未知演播' }} · {{ c.episode_count || '?' }} 集
+                </div>
+              </div>
+              <button class="btn btn-sm btn-primary" :disabled="loadingDetail" @click="applyCandidate(c)">
+                选用
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Editable Metadata + Transfer Mode -->
+        <div class="card" style="margin-top:0">
+          <div class="card-title">
+            <span>第三步：确认信息与入库方式</span>
+            <span v-if="scanned.is_pt_protected" class="badge badge-warn">PT 保种只读源</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label>书名 *</label>
+              <input v-model="meta.title" class="input" placeholder="整理后的干净书名" />
+            </div>
+            <div class="field">
+              <label>演播者</label>
+              <input v-model="meta.narrator" class="input" placeholder="例如：头陀渊" />
+            </div>
+            <div class="field">
+              <label>原著作者</label>
+              <input v-model="meta.author" class="input" placeholder="可选" />
+            </div>
+            <div class="field">
+              <label>发行年份</label>
+              <input v-model="meta.pub_year" class="input" placeholder="如 2024" />
+            </div>
+          </div>
+
+          <div class="field mt-2">
+            <label>封面图 URL（留空则优先沿用源目录 cover.jpg）</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input v-model="meta.cover_url" class="input" placeholder="https://..." />
+              <img
+                v-if="meta.cover_url"
+                :src="meta.cover_url"
+                alt=""
+                style="width:36px;height:36px;border-radius:6px;object-fit:cover;flex-shrink:0"
+              />
+            </div>
+          </div>
+
+          <div class="field mt-2">
+            <label>简介（写入 description.txt 与 metadata.json）</label>
+            <textarea v-model="meta.intro" class="textarea" rows="3" placeholder="可选作品简介" />
+          </div>
+
+          <div class="field mt-3">
+            <label>整理入库方式</label>
+            <div class="btn-row">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="mode === 'hardlink' ? 'btn-primary' : ''"
+                :disabled="!scanned.allowed_modes.includes('hardlink')"
+                @click="mode = 'hardlink'"
+              >
+                硬链接（零额外空间 · 保种推荐）
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="mode === 'move' ? 'btn-primary' : ''"
+                :disabled="!scanned.allowed_modes.includes('move')"
+                :title="scanned.is_pt_protected ? 'PT 目录受保种保护禁止移动' : ''"
+                @click="mode = 'move'"
+              >
+                移动（直接移入库）
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="mode === 'copy' ? 'btn-primary' : ''"
+                @click="mode = 'copy'"
+              >
+                复制（保留源文件）
+              </button>
+            </div>
+            <div class="field-hint mt-2">
+              <template v-if="mode === 'hardlink'">
+                硬链接与源目录共享同一份物理数据，不占双倍空间且不影响 PT 做种；为防止破坏源哈希，硬链接不会修改音频内嵌标签。
+              </template>
+              <template v-else-if="mode === 'move'">
+                源文件将被直接移动并重命名到正式听书库（原位置不再保留音频）。
+              </template>
+              <template v-else>
+                完整复制音频到正式听书库（占用双倍空间，源文件与库文件互不影响）。
+              </template>
+            </div>
+          </div>
+
+          <label class="checkbox-row mt-2 small">
+            <input type="checkbox" v-model="embedTags" :disabled="mode === 'hardlink'" />
+            <span>
+              整理后写入音频 ID3/MP4 标签与封面
+              <span v-if="mode === 'hardlink'" class="muted">（硬链接模式已自动禁用以保护保种）</span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      <!-- File list preview -->
+      <div class="card mt-4">
+        <div class="card-title">
+          <span>音频集文件预览（已选 {{ selectedFiles.length }} / {{ scanned.files.length }} 集 · {{ formatBytes(scanned.total_bytes) }}）</span>
+          <div class="btn-row">
+            <button class="btn btn-sm" @click="selectAllFiles(true)">全选</button>
+            <button class="btn btn-sm" @click="excludeSkipCandidates">自动排除疑似片花</button>
+            <button class="btn btn-primary" :disabled="executing || !selectedFiles.length || !meta.title.trim()" @click="runExecute">
+              {{ executing ? '整理入库中…' : `开始整理入库（${modeLabel(mode)}）` }}
+            </button>
+          </div>
+        </div>
+
+        <div class="table-wrap" style="max-height:380px;overflow-y:auto">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:40px">保留</th>
+                <th style="width:70px">新集号</th>
+                <th>源文件名</th>
+                <th>整理后标题（可编辑）</th>
+                <th style="width:90px">体积</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="f in scanned.files" :key="f.rel_path">
+                <td><input type="checkbox" v-model="f.selected" /></td>
+                <td class="small">{{ f.selected ? `#${selectedRank(f)}` : '-' }}</td>
+                <td class="small muted" style="word-break:break-all">
+                  {{ f.rel_path }}
+                  <span v-if="f.skip_candidate" class="badge badge-warn" style="margin-left:4px">疑似片花</span>
+                </td>
+                <td><input v-model="f.clean_title" class="input" style="padding:4px 8px;font-size:13px" /></td>
+                <td class="small">{{ formatBytes(f.size_bytes) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api, formatBytes, showToast, sourceLabel } from '../api/client'
+
+const browsing = ref(false)
+const scanning = ref(false)
+const matching = ref(false)
+const loadingDetail = ref(false)
+const executing = ref(false)
+
+const browseData = ref({ current_rel: '', parent_rel: null, entries: [], shortcuts: [] })
+const scanned = ref(null)
+const execResult = ref(null)
+
+const matchKeyword = ref('')
+const matchCandidates = ref([])
+const mode = ref('hardlink')
+const embedTags = ref(false)
+
+const meta = reactive({
+  title: '',
+  narrator: '',
+  author: '',
+  pub_year: '',
+  intro: '',
+  cover_url: '',
+  tags: [],
+  source: 'local',
+  album_id: '',
+})
+
+const selectedFiles = computed(() => (scanned.value?.files || []).filter((f) => f.selected))
+
+function modeLabel(m) {
+  return ({ hardlink: '硬链接', move: '移动', copy: '复制' })[m] || m
+}
+
+function selectedRank(file) {
+  let r = 0
+  for (const f of scanned.value?.files || []) {
+    if (f.selected) r += 1
+    if (f.rel_path === file.rel_path) return r
+  }
+  return '-'
+}
+
+async function browse(relPath = '') {
+  browsing.value = true
+  try {
+    const qs = relPath ? `?path=${encodeURIComponent(relPath)}` : ''
+    browseData.value = await api.get(`/api/scraper/browse${qs}`)
+  } catch (e) {
+    showToast(`浏览目录失败：${e.message}`, 'err')
+  } finally {
+    browsing.value = false
+  }
+}
+
+async function scanFolder(relPath) {
+  scanning.value = true
+  execResult.value = null
+  try {
+    const res = await api.post('/api/scraper/scan', { path: relPath, probe_durations: false })
+    scanned.value = res
+    mode.value = res.default_mode || 'hardlink'
+    embedTags.value = mode.value !== 'hardlink'
+    Object.assign(meta, {
+      title: res.guessed_title || res.folder_name || '',
+      narrator: res.guessed_narrator || '',
+      author: res.existing_author || '',
+      pub_year: res.existing_year || '',
+      intro: res.existing_intro || '',
+      cover_url: '',
+      tags: [],
+      source: 'local',
+      album_id: '',
+    })
+    matchKeyword.value = meta.title
+    matchCandidates.value = []
+  } catch (e) {
+    showToast(`扫描目录失败：${e.message}`, 'err')
+  } finally {
+    scanning.value = false
+  }
+}
+
+function resetSelection() {
+  scanned.value = null
+  matchCandidates.value = []
+}
+
+async function searchMatch() {
+  if (!matchKeyword.value.trim()) return
+  matching.value = true
+  try {
+    const res = await api.post('/api/scraper/match', { keyword: matchKeyword.value.trim(), src: 'all' })
+    matchCandidates.value = res.candidates || []
+    if (!matchCandidates.value.length) showToast('未搜到匹配作品，可缩短关键词再试', 'warn')
+  } catch (e) {
+    showToast(`匹配搜索失败：${e.message}`, 'err')
+  } finally {
+    matching.value = false
+  }
+}
+
+async function applyCandidate(c) {
+  loadingDetail.value = true
+  try {
+    const d = await api.get(`/api/scraper/match-detail/${c.source}/${encodeURIComponent(c.id)}`)
+    Object.assign(meta, {
+      title: d.title || c.clean_title || c.title || meta.title,
+      narrator: d.narrator || c.narrator || meta.narrator,
+      author: d.author || meta.author,
+      pub_year: d.pub_year || meta.pub_year,
+      intro: d.intro || meta.intro,
+      cover_url: d.cover_url || c.cover_url || meta.cover_url,
+      tags: d.tags || [],
+      source: c.source,
+      album_id: String(c.id),
+    })
+    showToast(`已填充《${meta.title}》的元数据`, 'ok')
+  } catch (e) {
+    // Fallback to search card fields
+    Object.assign(meta, {
+      title: c.clean_title || c.title || meta.title,
+      narrator: c.narrator || meta.narrator,
+      cover_url: c.cover_url || meta.cover_url,
+      source: c.source,
+      album_id: String(c.id),
+    })
+    showToast(`已选用基础信息（详情拉取失败：${e.message}）`, 'warn')
+  } finally {
+    loadingDetail.value = false
+  }
+}
+
+function selectAllFiles(val) {
+  for (const f of scanned.value?.files || []) f.selected = val
+}
+
+function excludeSkipCandidates() {
+  for (const f of scanned.value?.files || []) f.selected = !f.skip_candidate
+}
+
+async function runExecute() {
+  if (!scanned.value || !selectedFiles.value.length) return
+  const msg =
+    mode.value === 'move'
+      ? `确认使用「移动」模式将 ${selectedFiles.value.length} 个音频移入正式听书库吗？（原目录音频将被移走）`
+      : `确认使用「${modeLabel(mode.value)}」模式整理 ${selectedFiles.value.length} 个音频到正式听书库吗？`
+  if (!window.confirm(msg)) return
+
+  executing.value = true
+  try {
+    const res = await api.post('/api/scraper/execute', {
+      source_rel: scanned.value.source_rel,
+      mode: mode.value,
+      title: meta.title.trim(),
+      narrator: meta.narrator.trim(),
+      author: meta.author.trim(),
+      pub_year: meta.pub_year.trim(),
+      intro: meta.intro,
+      cover_url: meta.cover_url.trim(),
+      tags: meta.tags,
+      source: meta.source,
+      album_id: meta.album_id,
+      selected_files: selectedFiles.value.map((f) => ({
+        rel_path: f.rel_path,
+        title: f.clean_title,
+      })),
+      embed_tags: mode.value === 'hardlink' ? false : embedTags.value,
+    })
+    execResult.value = res
+    scanned.value = null
+    showToast(`整理入库完成：${res.target_folder}（${res.processed_count} 集）`, 'ok')
+    await browse(browseData.value.current_rel)
+  } catch (e) {
+    showToast(`整理失败：${e.message}`, 'err')
+  } finally {
+    executing.value = false
+  }
+}
+
+onMounted(() => browse(''))
+</script>

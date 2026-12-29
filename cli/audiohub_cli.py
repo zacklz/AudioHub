@@ -126,10 +126,26 @@ def main() -> int:
     p.add_argument("--title", default="")
     p.add_argument("--narrator", default="")
     p.add_argument("--skip", default="", help="排除集号，如 1-3,63")
-    p.add_argument("--profile", default="conservative", choices=["conservative", "standard", "custom"])
+    p.add_argument("--profile", default="conservative", choices=["conservative", "standard", "fast", "custom"])
     p.add_argument("--execute", action="store_true", help="真正执行试水并入队（默认 dry-run）")
     p.add_argument("--no-probe", action="store_true")
     p.add_argument("--force-after-probe-warn", action="store_true")
+
+    p = sub.add_parser("discover", help="热门榜单发现")
+    p.add_argument("--src", default="xima", choices=["xima", "qqvip"])
+    p.add_argument("--category", default="all")
+    p.add_argument("--sort", default="hot")
+
+    sub.add_parser("books", help="查看已登记听书库书目")
+    sub.add_parser("books-import", help="只读扫描并导入存量听书库")
+    sub.add_parser("sub-check", help="检查全部已订阅连载书目")
+
+    p = sub.add_parser("scrape-browse", help="浏览本地媒体目录（刮削整理用）")
+    p.add_argument("--path", default="")
+
+    p = sub.add_parser("scrape-match", help="联网匹配有声书元数据")
+    p.add_argument("keyword")
+    p.add_argument("--src", default="all", choices=["all", "xima", "qqvip", "kw"])
 
     p = sub.add_parser("tasks", help="任务列表")
     p.add_argument("--status", default="")
@@ -205,6 +221,18 @@ def main() -> int:
         res = api_call("POST", f"/api/tasks/{args.task_id}/retry", payload={"episodes": eps})
     elif c == "events":
         res = api_call("GET", "/api/events", query={"limit": args.limit, "event_type": args.type or None})
+    elif c == "discover":
+        res = api_call("GET", "/api/discover", query={"src": args.src, "category": args.category, "sort": args.sort})
+    elif c == "books":
+        res = api_call("GET", "/api/books")
+    elif c == "books-import":
+        res = api_call("POST", "/api/books/import")
+    elif c == "sub-check":
+        res = api_call("POST", "/api/subscriptions/check-all")
+    elif c == "scrape-browse":
+        res = api_call("GET", "/api/scraper/browse", query={"path": args.path or None})
+    elif c == "scrape-match":
+        res = api_call("POST", "/api/scraper/match", payload={"keyword": args.keyword, "src": args.src})
     else:
         raise ValueError(c)
 

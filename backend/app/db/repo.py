@@ -40,7 +40,21 @@ class Database:
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.executescript(sql)
+            self._migrate_books_columns()
             self._conn.commit()
+
+    def _migrate_books_columns(self) -> None:
+        existing = {r["name"] for r in self._conn.execute("PRAGMA table_info(books)").fetchall()}
+        migrations = [
+            ("last_checked_at", "TEXT"),
+            ("last_ep_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_new_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_check_error", "TEXT"),
+            ("abs_item_id", "TEXT NOT NULL DEFAULT ''"),
+        ]
+        for col, col_def in migrations:
+            if col not in existing:
+                self._conn.execute(f"ALTER TABLE books ADD COLUMN {col} {col_def}")
 
     def close(self) -> None:
         with self._lock:
@@ -108,10 +122,79 @@ class Database:
             row = self._conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
             return self._book_row(row) if row else None
 
-    def list_books(self) -> List[Dict[str, Any]]:
+    def list_books(self, subscribed_only: bool = False) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM books ORDER BY updated_at DESC").fetchall()
+            if subscribed_only:
+                rows = self._conn.execute(
+                    "SELECT * FROM books WHERE is_subscribed = 1 ORDER BY updated_at DESC"
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM books ORDER BY updated_at DESC").fetchall()
             return [self._book_row(r) for r in rows]
+
+    def get_book_by_dir(self, library_dir: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM books WHERE library_dir = ? LIMIT 1", (library_dir,)
+            ).fetchone()
+            return self._book_row(row) if row else None
+
+    def get_book_by_source_album(self, source: str, album_id: str) -> Optional[Dict[str, Any]]:
+        if not source or not album_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM books WHERE source = ? AND album_id = ? LIMIT 1",
+                (source, str(album_id)),
+            ).fetchone()
+            return self._book_row(row) if row else None
+
+    def update_book(self, book_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        allowed = {
+            "title",
+            "narrator",
+            "source",
+            "album_id",
+            "library_dir",
+            "manifest_linked",
+            "skip_indices",
+            "naming_template",
+            "is_subscribed",
+            "last_checked_at",
+            "last_ep_count",
+            "last_new_count",
+            "last_check_error",
+            "abs_item_id",
+        }
+        sets: List[str] = []
+        vals: List[Any] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            if k == "skip_indices":
+                sets.append("skip_indices_json = ?")
+                vals.append(json.dumps(sorted(set(int(i) for i in (v or []))), ensure_ascii=False))
+            elif k in ("manifest_linked", "is_subscribed"):
+                sets.append(f"{k} = ?")
+                vals.append(1 if v else 0)
+            else:
+                sets.append(f"{k} = ?")
+                vals.append(v)
+        if not sets:
+            return self.get_book(book_id)
+        sets.append("updated_at = ?")
+        vals.append(now_iso())
+        vals.append(book_id)
+        with self._lock:
+            self._conn.execute(f"UPDATE books SET {', '.join(sets)} WHERE id = ?", vals)
+            self._conn.commit()
+            return self.get_book(book_id)
+
+    def delete_book(self, book_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     @staticmethod
     def _book_row(row: sqlite3.Row) -> Dict[str, Any]:

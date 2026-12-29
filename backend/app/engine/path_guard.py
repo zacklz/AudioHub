@@ -71,6 +71,17 @@ class PathGuard:
             raise PathSecurityError(f"路径不在 PT 有声书目录内：{path}")
         return Path(real)
 
+    def assert_readable_media(self, path: Union[str, Path]) -> Path:
+        """Allow read-only browsing strictly inside media_root (blocks traversal outside /资源下载)."""
+        real = self._resolve_real(path)
+        if not _is_within(real, str(self.media_root)):
+            raise PathSecurityError(f"路径越界（不在媒体根目录内）：{path}")
+        return Path(real)
+
+    def is_library_path(self, path: Union[str, Path]) -> bool:
+        real = self._resolve_real(path)
+        return _is_within(real, str(self.library_root))
+
     @staticmethod
     def same_filesystem(src: Union[str, Path], dst: Union[str, Path]) -> bool:
         src_p = Path(os.path.realpath(str(src)))

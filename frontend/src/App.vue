@@ -21,6 +21,8 @@
       </router-link>
       <router-link to="/accounts" class="nav-link">账号健康</router-link>
       <router-link to="/downloads" class="nav-link">已下载</router-link>
+      <router-link to="/subscriptions" class="nav-link">书库与续更</router-link>
+      <router-link to="/scraper" class="nav-link">本地刮削整理</router-link>
       <router-link to="/events" class="nav-link">事件日志</router-link>
       <router-link to="/settings" class="nav-link">系统设置</router-link>
 
@@ -73,6 +75,8 @@
             </svg>
           </button>
           <router-link to="/downloads" class="small" style="color:#d0d5dd">已下载</router-link>
+          <router-link to="/subscriptions" class="small" style="color:#d0d5dd">续更</router-link>
+          <router-link to="/scraper" class="small" style="color:#d0d5dd">刮削</router-link>
           <router-link to="/events" class="small" style="color:#d0d5dd">日志</router-link>
           <router-link to="/settings" class="small" style="color:#d0d5dd">设置</router-link>
           <router-link to="/about" class="small" style="color:#d0d5dd">关于</router-link>

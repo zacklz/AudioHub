@@ -194,6 +194,15 @@ class KuwoAdapter(SourceAdapter):
 
         raise direct_err or RuntimeError("酷我直链获取失败")
 
+    def verify_file(self, path: str, info: TrackDownloadInfo) -> None:
+        """Reject Kuwo 6-second placeholder/preview stubs when platform duration is much longer."""
+        if info.duration_sec and info.duration_sec >= 60:
+            actual = legacy.probe_duration(path)
+            if actual is not None and actual < 20.0:
+                raise RuntimeError(
+                    f"疑似酷我占位试听音频（实测 {actual:.1f}s，平台标注 {info.duration_sec:.0f}s）"
+                )
+
     def probe(self, album_id: str, sample_n: int = 10) -> ProbeResult:
         _, eps = self.episodes(album_id)
         if not eps:

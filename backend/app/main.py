@@ -14,7 +14,7 @@ from app.adapters.base import SourceAdapter
 from app.adapters.kw import KuwoAdapter
 from app.adapters.qqvip import QqvipAdapter
 from app.adapters.xima import XimalayaAdapter
-from app.api import agent, auth, dashboard, events, search, settings, sources, staging, system, tasks
+from app.api import agent, auth, dashboard, events, scraper, search, settings, sources, staging, subscriptions, system, tasks
 from app.config import AppConfig
 from app.db.repo import Database
 from app.engine.path_guard import PathGuard
@@ -24,7 +24,7 @@ from app.engine.transcode import detect_ffmpeg, process_audio_file
 from app.notifications.dispatcher import NotificationDispatcher
 from app.security import RedactingLogFilter
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 
 
 class _HealthAccessFilter(logging.Filter):
@@ -161,6 +161,9 @@ def create_app(container: Optional[AppContainer] = None) -> FastAPI:
     app.include_router(tasks.router)
     app.include_router(staging.router)
     app.include_router(staging.downloads_router)
+    app.include_router(subscriptions.books_router)
+    app.include_router(subscriptions.subs_router)
+    app.include_router(scraper.router)
     app.include_router(events.router)
     app.include_router(settings.router)
     app.include_router(system.router)
