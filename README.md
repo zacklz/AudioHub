@@ -5,7 +5,7 @@
 <h1 align="center">Audio Hub</h1>
 
 <p align="center">
-  自托管有声书归档、元数据整理与追更管理工具，适合部署在 NAS 配合 Audiobookshelf 等本地播放器使用（<code>v0.4.0</code>）
+  自托管有声书归档、元数据整理与追更管理工具，适合部署在 NAS 配合 Audiobookshelf 等本地播放器使用（<code>v0.5.0</code>）
 </p>
 
 ---
@@ -21,6 +21,7 @@ Audio Hub 面向习惯自建有声书库的 NAS 用户：
 ## 主要功能
 
 - **多源检索与榜单**：支持多平台检索、热门榜单浏览、演播版本对比与简介查看。
+- **书库体检**：在「书库追更」中核对单本或当前列表。根据本地清单检查缺集、重复、顺序、文件大小和过短时长。体检不会修改文件或启动下载。没有清单的书会标为无法核对。
 - **书库追更与同步**：支持连载定时追更、Audiobookshelf 章节追加，以及账号状态定时巡检与消息推送。
 - **文件管理与转码**：支持自定义目录/集名模板、本地文件联网刮削、硬链接 / 移动 / 复制 / 原地覆盖整理，及非 MP3（如 `.m4a`/`.flac`/`.wma`/`.flv`）后台转码。
 - **后台与接口**：支持自建账号登录、明暗主题切换、企业微信 / Webhook 通知、日志脱敏与 API Key 接口调用（`/docs`）。
@@ -60,11 +61,9 @@ docker compose pull && docker compose up -d
 ## 本地开发
 
 ```bash
-# 后端测试
+# 先构建前端，后端测试会检查页面路由
+(cd frontend && npm ci && npm run build)
 .venv/bin/pytest backend/tests -v
-
-# 前端构建
-cd frontend && npm ci && npm run build
 ```
 
 ## 免责声明

@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app import APP_VERSION
 from app.api.dashboard import _estimate_eta_minutes
 from app.api.deps import get_container, require_auth
 from app.api.search import _mark_skip_hints
@@ -24,12 +25,13 @@ router = APIRouter(prefix="/api/agent", tags=["agent"], dependencies=[Depends(re
 def agent_capabilities() -> Dict[str, Any]:
     return {
         "name": "Audio Hub Agent API",
-        "version": "0.3.0",
+        "version": APP_VERSION,
         "auth": {
             "accepted": ["Authorization: Bearer <API_KEY>", "X-API-Key: <API_KEY>", "Cookie: audiohub_session"],
             "rotation": "POST /api/auth/api-key/rotate",
         },
         "endpoints": [
+            {"method": "GET", "path": "/api/books/{book_id}/audit", "desc": "只读核对单本书的章节清单与本地文件"},
             {"method": "GET", "path": "/api/agent/overview", "desc": "单次获取服务健康/账号/配额/活跃任务/告警快照"},
             {"method": "GET", "path": "/api/agent/library", "desc": "只读盘库，返回全部已入库书目及清单元信息（用于去重）"},
             {"method": "GET", "path": "/api/search?src=all&q=", "desc": "多源聚合搜索（喜马匿名、QQ/酷我直连）"},
@@ -109,7 +111,7 @@ def agent_overview(request: Request) -> Dict[str, Any]:
 
     return {
         "status": "ok",
-        "version": "0.3.0",
+        "version": APP_VERSION,
         "ffmpeg_available": bool(detect_ffmpeg()),
         "sources": sources,
         "active_tasks": active_tasks,

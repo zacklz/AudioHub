@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import APP_VERSION
 from app.adapters.base import SourceAdapter
 from app.adapters.kw import KuwoAdapter
 from app.adapters.qqvip import QqvipAdapter
@@ -23,8 +24,6 @@ from app.engine.scheduler import TaskScheduler
 from app.engine.transcode import detect_ffmpeg, process_audio_file
 from app.notifications.dispatcher import NotificationDispatcher
 from app.security import RedactingLogFilter
-
-APP_VERSION = "0.4.0"
 
 
 class _HealthAccessFilter(logging.Filter):

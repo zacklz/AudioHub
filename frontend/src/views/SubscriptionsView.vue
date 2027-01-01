@@ -6,6 +6,10 @@
         <p class="page-subtitle">管理听书库连载追更，或从热门连载挑书利用每日闲置下载配额</p>
       </div>
       <div class="btn-row">
+        <button v-if="activeTab === 'library'" class="btn" :disabled="auditing || !filteredBooks.length"
+                title="只读核对当前列表的本地清单和文件，不会启动下载" @click="auditBooks(filteredBooks)">
+          {{ auditing ? auditProgress : '体检当前列表' }}
+        </button>
         <button v-if="activeTab === 'library'" class="btn" :disabled="importing" @click="importLibrary">
           {{ importing ? '扫描导入中…' : '扫描导入存量库' }}
         </button>
@@ -77,6 +81,20 @@
             <tr v-for="b in filteredBooks" :key="b.id">
               <td style="min-width:180px">
                 <strong>{{ b.title }}</strong>
+                <div v-if="audits[b.id]" class="audit small">
+                  <span v-if="audits[b.id].status === 'ok'" class="badge badge-ok">
+                    已核对 {{ audits[b.id].checked }} 集
+                  </span>
+                  <details v-else-if="audits[b.id].issues?.length">
+                    <summary>发现 {{ audits[b.id].issues.length }} 项异常</summary>
+                    <ul>
+                      <li v-for="(issue, idx) in audits[b.id].issues" :key="idx">
+                        {{ issue.kind === 'gap' ? '' : '第 ' + issue.index + ' 集 · ' }}{{ issue.message }}
+                      </li>
+                    </ul>
+                  </details>
+                  <span v-else class="muted">{{ audits[b.id].reason }}</span>
+                </div>
                 <div class="small muted" style="word-break:break-all">{{ shortDir(b.library_dir) }}</div>
               </td>
               <td class="small">{{ b.narrator || '-' }}</td>
@@ -115,6 +133,7 @@
               </td>
               <td style="white-space:nowrap">
                 <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
+                  <button class="btn btn-sm" :disabled="auditing" @click="auditBooks([b])">体检</button>
                   <button
                     v-if="isOnline(b)"
                     class="btn btn-sm"
@@ -292,6 +311,37 @@ const importing = ref(false)
 const checkingAll = ref(false)
 const busyId = ref('')
 
+const audits = ref({})
+const auditing = ref(false)
+const auditProgress = ref('')
+
+async function auditBooks(selected) {
+  if (auditing.value) return
+  const queue = [...selected]
+  auditing.value = true
+  let review = 0
+  let unavailable = 0
+  try {
+    for (const [index, book] of queue.entries()) {
+      auditProgress.value = `体检中 ${index + 1}/${queue.length}`
+      try {
+        const result = await api.get(`/api/books/${book.id}/audit`)
+        audits.value[book.id] = result
+        if (result.status === 'review') review++
+        if (result.status === 'unverified') unavailable++
+      } catch (err) {
+        if (err.status === 401) return
+        audits.value[book.id] = { status: 'unverified', reason: err.message }
+        unavailable++
+      }
+    }
+    showToast(`已体检 ${queue.length} 本，${review} 本有异常，${unavailable} 本无法核对`,
+      review || unavailable ? 'warn' : 'ok')
+  } finally {
+    auditing.value = false
+  }
+}
+
 // Hot serials state
 const qqQuota = ref(null)
 const hotSource = ref('qqvip')
@@ -346,6 +396,7 @@ async function load() {
       api.get('/api/subscriptions'),
       api.get('/api/sources'),
     ])
+    audits.value = {}
     books.value = bRes.books || []
     libraryRoot.value = bRes.library_root || ''
     absEnabled.value = Boolean(bRes.abs_enabled)
@@ -482,7 +533,8 @@ async function checkAll() {
   checkingAll.value = true
   try {
     const res = await api.post('/api/subscriptions/check-all')
-    showToast(`已检查 ${res.checked} 本订阅，新建 ${res.enqueued} 个续更任务`, res.enqueued ? 'ok' : 'info')
+    const failed = res.results.filter(item => item.error).length
+    showToast(`已检查 ${res.checked} 本，新增 ${res.enqueued} 个任务，${failed} 本检查失败`, failed ? 'warn' : 'info')
     if (res.enqueued) window.dispatchEvent(new Event('audiohub:tasks-changed'))
     await load()
   } catch (e) {
@@ -524,6 +576,10 @@ onMounted(load)
 </script>
 
 <style scoped>
+.audit { margin-block: 6px; white-space: normal; }
+.audit summary { cursor: pointer; color: var(--err); }
+.audit ul { max-height: 13rem; overflow: auto; margin: 6px 0; padding-left: 18px; min-width: 16rem; }
+
 .toggle-switch {
   position: relative;
   display: inline-flex;

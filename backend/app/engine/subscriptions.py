@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from app.adapters.base import SourceAdapter
 from app.config import AppConfig
 from app.db.repo import Database
-from app.engine.manifest import count_completed, load_manifest, merge_new_episodes
+from app.engine.manifest import count_completed, load_manifest, merge_new_episodes, validate_episode_mapping
 from app.engine.path_guard import PathGuard
 from app.engine.risk import default_rate_limit
 from app.notifications.dispatcher import NotificationDispatcher
@@ -66,28 +66,38 @@ def check_book_subscription(
         db.update_book(book_id, last_checked_at=checked_at, last_check_error=msg)
         return {"book_id": book_id, "title": book.get("title"), "new_count": 0, "enqueued": False, "error": msg}
 
-    ep_dicts = [e.to_dict() for e in ep_objs]
-    manifest = load_manifest(safe_dir)
-    skip_set = {int(i) for i in (book.get("skip_indices") or [])}
+    try:
+        ep_dicts = [e.to_dict() for e in ep_objs]
+        if not ep_dicts:
+            raise ValueError("平台返回空目录，无法判断更新")
+        manifest = load_manifest(safe_dir)
+        if manifest is not None and (not isinstance(manifest, dict) or not isinstance(manifest.get("episodes"), list)):
+            raise ValueError("本地章节清单格式异常")
+        skip_set = {int(i) for i in (book.get("skip_indices") or [])}
 
-    if manifest is not None:
-        dry_manifest = copy.deepcopy(manifest)
-        if skip_set:
-            dry_manifest["skipped"] = sorted(set(dry_manifest.get("skipped") or []) | skip_set)
-        _, added = merge_new_episodes(dry_manifest, ep_dicts)
-        done_cnt, total_existing = count_completed(manifest)
-        new_count = len(added)
-        pending_existing = max(0, total_existing - done_cnt)
-        total_platform = len(dry_manifest.get("episodes") or [])
-    else:
-        existing_audio = sum(
-            1 for f in safe_dir.iterdir()
-            if f.is_file() and f.suffix.lower() in (".mp3", ".m4a", ".m4b", ".flac", ".aac", ".ogg")
-        )
-        eligible = [e for e in ep_dicts if int(e["index"]) not in skip_set]
-        total_platform = len(eligible)
-        new_count = max(0, total_platform - existing_audio)
-        pending_existing = 0
+        if manifest is not None:
+            dry_manifest = copy.deepcopy(manifest)
+            if skip_set:
+                dry_manifest["skipped"] = sorted(set(dry_manifest.get("skipped") or []) | skip_set)
+            _, added = merge_new_episodes(dry_manifest, ep_dicts)
+            done_cnt, total_existing = count_completed(manifest)
+            new_count = len(added)
+            pending_existing = max(0, total_existing - done_cnt)
+            total_platform = len(dry_manifest.get("episodes") or [])
+        else:
+            validate_episode_mapping([], ep_dicts, skip_set)
+            existing_audio = sum(
+                1 for f in safe_dir.iterdir()
+                if f.is_file() and f.suffix.lower() in (".mp3", ".m4a", ".m4b", ".flac", ".aac", ".ogg")
+            )
+            eligible = [e for e in ep_dicts if int(e["index"]) not in skip_set]
+            total_platform = len(eligible)
+            new_count = max(0, total_platform - existing_audio)
+            pending_existing = 0
+    except (ValueError, TypeError, OSError, KeyError, AttributeError, OverflowError) as ex:
+        msg = str(ex) if type(ex) is ValueError else "无法读取章节信息，请核对平台目录及本地清单"
+        db.update_book(book_id, last_checked_at=checked_at, last_check_error=msg, last_new_count=0)
+        return {"book_id": book_id, "title": book.get("title"), "new_count": 0, "enqueued": False, "error": msg}
 
     db.update_book(
         book_id,

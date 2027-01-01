@@ -106,6 +106,7 @@ def test_xima_expired_cookie_raises_login_expired_not_risk(tmp_env, monkeypatch)
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"ximalaya": {"cookie": "1&_token=expired_token_123456"}})
     adapter = XimalayaAdapter(cfg)
+    monkeypatch.setattr("app.adapters.xima.legacy.xm_sign", lambda _dev: "test-signature")
 
     monkeypatch.setattr(
         "app.adapters.xima.legacy.http_get_json",
@@ -126,6 +127,7 @@ def test_xima_account_status_and_qr_distinguish_risk_from_expired(tmp_env, monke
     cfg, _, _, _ = tmp_env
     cfg.update_secrets({"ximalaya": {"cookie": "valid_token_999999"}})
     adapter = XimalayaAdapter(cfg)
+    monkeypatch.setattr("app.adapters.xima.legacy.xm_sign", lambda _dev: "test-signature")
 
     monkeypatch.setattr(
         "app.adapters.xima.legacy.http_get_json",
@@ -968,18 +970,6 @@ def test_local_status_annotation_library_staging_and_downloading(tmp_env):
     (pg.library_root / "第九特区 - 头陀渊").mkdir(parents=True, exist_ok=True)
     (pg.staging_root / "凡人修仙传 - 桑梓").mkdir(parents=True, exist_ok=True)
     (pg.staging_root / "王的女人谁敢动 - 一刀苏苏").mkdir(parents=True, exist_ok=True)
-    db.create_task(
-        task_type="download",
-        source="xima",
-        album_id="555",
-        title="王的女人谁敢动｜爆笑古言",
-        narrator="一刀苏苏",
-        output_dir=str(pg.staging_root / "王的女人谁敢动 - 一刀苏苏"),
-        profile="conservative",
-        params={},
-        status="running",
-    )
-
     class StatusSource(DummySource):
         def search(self, keyword: str, page: int = 1) -> List[AlbumSummary]:
             return [
@@ -998,6 +988,19 @@ def test_local_status_annotation_library_staging_and_downloading(tmp_env):
     )
     with TestClient(create_app(container)) as client:
         assert client.post("/api/auth/login", json={"username": "admin", "password": "pass123456"}).status_code == 200
+        # Seed after startup so crash recovery cannot launch the fixture as a real download.
+        db.create_task(
+            task_type="download",
+            source="xima",
+            album_id="555",
+            title="王的女人谁敢动｜爆笑古言",
+            narrator="一刀苏苏",
+            output_dir=str(pg.staging_root / "王的女人谁敢动 - 一刀苏苏"),
+            profile="conservative",
+            params={},
+            status="running",
+        )
+
         res = client.get("/api/search?src=xima&q=测试").json()["results"]
         by_id = {r["id"]: r for r in res}
         assert by_id["101"]["in_library"] is True

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.api.deps import get_container, require_auth
 from app.engine.abs_chapters import append_abs_chapters, find_abs_item
+from app.engine.book_audit import audit_book
 from app.engine.library import import_existing_library
 from app.engine.subscriptions import check_all_subscriptions, check_book_subscription
 
@@ -84,6 +85,22 @@ def delete_book_record(book_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="书目不存在")
     container.db.delete_book(book_id)
     return {"ok": True, "deleted": book_id}
+
+
+@books_router.get("/{book_id}/audit")
+def audit_library_book(book_id: str, request: Request) -> Dict[str, Any]:
+    container = get_container(request)
+    book = container.db.get_book(book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="书目不存在")
+    folder = Path(book.get("library_dir") or "")
+    guard = container.path_guard
+    if not folder.is_absolute() or folder.is_symlink() or not guard.is_library_path(folder):
+        raise HTTPException(status_code=400, detail="书目目录超出听书库或为软链接")
+    try:
+        return audit_book(folder.resolve())
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        raise HTTPException(status_code=422, detail="无法体检，请检查目录权限和章节清单格式")
 
 
 @books_router.post("/{book_id}/abs-chapters")

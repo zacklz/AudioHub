@@ -89,6 +89,20 @@ def apply_skip_rules(manifest: Dict[str, Any], skip_indices: Iterable[int]) -> L
     return dropped
 
 
+def validate_episode_mapping(existing, incoming, skipped):
+    """Reject ambiguous catalog changes before appending even one episode."""
+    by_id, by_index = {}, {}
+    for row in (*existing, *incoming):
+        index = int(row["index"])
+        if index in skipped:
+            continue
+        eid = str(row.get("id") or "").strip()
+        if not eid or index < 1:
+            raise ValueError("章节标识或集号无效，请核对目录")
+        if by_id.setdefault(eid, index) != index or by_index.setdefault(index, eid) != eid:
+            raise ValueError(f"第 {index} 集的章节标识与集号冲突，已暂停本次追更，请核对目录")
+
+
 def merge_new_episodes(
     manifest: Dict[str, Any],
     platform_episodes: List[Dict[str, Any]],
@@ -102,6 +116,7 @@ def merge_new_episodes(
     existing_indices = {int(e["index"]) for e in existing_eps}
     skip_set = {int(i) for i in (manifest.get("skipped") or [])}
 
+    validate_episode_mapping(existing_eps, platform_episodes, skip_set)
     added: List[Dict[str, Any]] = []
     for pe in platform_episodes:
         pid = str(pe["id"])
