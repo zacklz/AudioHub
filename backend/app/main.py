@@ -18,6 +18,7 @@ from app.adapters.xima import XimalayaAdapter
 from app.api import agent, auth, dashboard, events, scraper, search, settings, sources, staging, subscriptions, system, tasks
 from app.config import AppConfig
 from app.db.repo import Database
+from app.engine.audio_check import AudioCheck
 from app.engine.path_guard import PathGuard
 from app.engine.runner import TaskRunner
 from app.engine.scheduler import TaskScheduler
@@ -117,6 +118,7 @@ class AppContainer:
             adapters=self.adapters,
             runner=self.runner,
         )
+        self.audio_check = AudioCheck(self.config.data_dir)
         self.enable_cron = enable_cron
 
         # Install log redacting filter on loggers and handlers
@@ -142,6 +144,7 @@ def create_app(container: Optional[AppContainer] = None) -> FastAPI:
         try:
             yield
         finally:
+            c.audio_check.close()
             c.scheduler.shutdown()
             c.db.close()
 

@@ -18,13 +18,13 @@
               <div class="small muted" style="font-weight:400">{{ about.subtitle || '音频资源下载中心' }}</div>
             </div>
           </div>
-          <span class="badge badge-brand">v{{ about.version || '0.5.3' }}</span>
+          <span class="badge badge-brand">v{{ about.version || '0.6.0' }}</span>
         </div>
 
         <div class="kv-list">
           <div class="kv-row">
             <span class="muted">当前版本</span>
-            <strong>v{{ about.version || '0.5.3' }}</strong>
+            <strong>v{{ about.version || '0.6.0' }}</strong>
           </div>
           <div class="kv-row">
             <span class="muted">构建提交</span>
@@ -142,7 +142,7 @@ const checking = ref(false)
 const about = reactive({
   name: 'Audio Hub',
   subtitle: '音频资源下载中心',
-  version: '0.5.3',
+  version: '0.6.0',
   commit: '',
   build_time: '',
   repo_url: 'https://github.com/zacklz/AudioHub',

@@ -44,6 +44,38 @@ def list_books(request: Request, subscribed: bool = Query(default=False)) -> Dic
     }
 
 
+class AudioCheckRequest(BaseModel):
+    mode: Literal["standard", "deep"]
+    first: Optional[int] = Field(default=None, ge=1, le=9999999)
+    last: Optional[int] = Field(default=None, ge=1, le=9999999)
+
+
+@books_router.get("/audio-check")
+def check_progress(request: Request):
+    return get_container(request).audio_check.status()
+
+
+@books_router.post("/audio-check/{job_id}/cancel")
+def stop_audio_check(job_id: str, request: Request):
+    if not get_container(request).audio_check.cancel(job_id):
+        raise HTTPException(409, "该体检已结束")
+    return {"ok": True}
+
+
+@books_router.post("/{book_id}/audio-check", status_code=202)
+def start_audio_check(book_id: str, body: AudioCheckRequest, request: Request):
+    container = get_container(request)
+    book, folder = _book_path(container, book_id)
+    if (body.first is None) != (body.last is None) or (body.first and body.first > body.last):
+        raise HTTPException(422, "请填写完整的起止编号，或留空检查全书")
+    try:
+        return container.audio_check.start(book, folder, body.mode, body.first, body.last)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(503, str(exc))
+
+
 @books_router.post("/import")
 def import_library_books(request: Request) -> Dict[str, Any]:
     container = get_container(request)

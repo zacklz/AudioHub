@@ -129,6 +129,7 @@
               <td style="white-space:nowrap">
                 <div class="btn-row" style="flex-wrap:nowrap;gap:6px">
                   <button class="btn btn-sm" :disabled="auditing" @click="auditBooks([b])">体检</button>
+                  <button class="btn btn-sm" @click="scanning = b">音频检测</button>
                   <button
                     v-if="isOnline(b)"
                     class="btn btn-sm"
@@ -278,6 +279,7 @@
       </div>
     </template>
 
+    <AudioCheck v-if="scanning" :book="scanning" @close="scanning = null" />
     <BookAuditPreview v-if="preview" :book="preview.book" :report="preview.report" @close="preview = null" />
     <AlbumWorkflowModal
       v-if="selectedAlbum"
@@ -293,6 +295,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, formatPlayCount, showToast, sourceLabel } from '../api/client'
+import AudioCheck from '../components/AudioCheck.vue'
 import BookAuditPreview from '../components/BookAuditPreview.vue'
 import AlbumWorkflowModal from '../components/AlbumWorkflowModal.vue'
 
@@ -308,6 +311,7 @@ const importing = ref(false)
 const checkingAll = ref(false)
 const busyId = ref('')
 
+const scanning = ref(null)
 const preview = ref(null)
 const audits = ref({})
 
