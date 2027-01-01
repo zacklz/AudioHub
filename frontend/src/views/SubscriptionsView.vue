@@ -85,7 +85,7 @@
                   <span v-if="audits[b.id].status === 'unverified'" class="muted">{{ audits[b.id].reason }}</span>
                   <template v-else>
                     <span class="badge" :class="auditClass(audits[b.id])">{{ auditLabel(audits[b.id]) }}</span>
-                    <button class="btn btn-sm" @click="preview = { title: b.title, report: audits[b.id] }">
+                    <button class="btn btn-sm" @click="preview = { book: b, report: audits[b.id] }">
                       {{ audits[b.id].issues?.length || audits[b.id].matches?.length ? '修复预览' : '查看范围' }}
                     </button>
                   </template>
@@ -278,7 +278,7 @@
       </div>
     </template>
 
-    <BookAuditPreview v-if="preview" :title="preview.title" :report="preview.report" @close="preview = null" />
+    <BookAuditPreview v-if="preview" :book="preview.book" :report="preview.report" @close="preview = null" />
     <AlbumWorkflowModal
       v-if="selectedAlbum"
       :album="selectedAlbum"

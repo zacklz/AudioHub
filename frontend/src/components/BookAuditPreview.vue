@@ -4,16 +4,17 @@
       <header class="modal-header">
         <div>
           <h2 id="preview-title">修复预览</h2>
-          <div class="small muted">{{ title }}</div>
+          <div class="small muted">{{ book.title }}</div>
         </div>
         <button class="btn btn-sm" autofocus @click="dialog.close()">关闭</button>
       </header>
       <div class="modal-body">
-        <p class="notice">只读建议 · 不改文件、清单或任务，不启动下载。</p>
+        <p class="notice">体检、试听和比对均为只读。补集需勾选章节并单独确认。</p>
         <p v-if="report.mode === 'filenames'" class="small">
           {{ report.reason }}。共 {{ report.checked }} 个音频文件，识别出 {{ report.numbered }} 个集号。
         </p>
         <p v-else class="small">按清单核对 {{ report.checked }} 集</p>
+        <ChapterRepair v-if="groups.some(g => ['gap', 'missing', 'pending'].includes(g.kind))" :book="book" />
         <section v-for="(item, i) in groups" :key="i">
           <strong>{{ range(item) }}{{ item.message }}</strong>
           <div v-if="item.folder && item.folder !== '.'" class="small muted">{{ item.folder }}</div>
@@ -21,6 +22,11 @@
           <div v-for="file in item.files" :key="file" class="filename">{{ visible(file) }}</div>
           <div v-if="item.expected_size > 0" class="small muted">
             清单 {{ formatBytes(item.expected_size) }} · 实际 {{ formatBytes(item.size) }}
+          </div>
+          <div v-if="['short','size'].includes(item.kind) && item.file && item.index && (!item.folder || item.folder === '.')">
+            <button v-if="playing !== i" class="btn btn-sm" @click="playing = i; listenError = false">试听本地音频</button>
+            <audio v-else controls autoplay preload="none" :src="'/api/books/'+book.id+'/listen/'+item.index" @error="listenError = true"></audio>
+            <p v-if="playing === i && listenError" role="alert">无法播放该音频，请重新体检或检查浏览器支持的格式。</p>
           </div>
           <p>{{ advice[item.kind] || '对照原始目录核实章节标识和排序。' }}</p>
         </section>
@@ -44,11 +50,14 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import ChapterRepair from './ChapterRepair.vue'
 import { formatBytes } from '../api/client'
 
-const props = defineProps({ report: { type: Object, required: true }, title: String })
+const props = defineProps({ report: { type: Object, required: true }, book: { type: Object, required: true } })
 const emit = defineEmits(['close'])
 const dialog = ref(null)
+const playing = ref(null)
+const listenError = ref(false)
 onMounted(() => dialog.value.showModal())
 
 const advice = {
@@ -91,6 +100,7 @@ function visible(name) {
 
 <style scoped>
 dialog { border: 0; border-radius: 14px; color: var(--ink); background: var(--bg-elev); margin: auto; padding: 0; width: min(640px, 94vw); }
+audio { display: block; width: 100%; margin-top: 10px; }
 dialog::backdrop { background: rgba(15, 19, 25, .56); }
 .modal-panel { max-height: 84vh; overflow-wrap: anywhere; }
 h2 { font-size: 18px; margin: 0 0 4px; }

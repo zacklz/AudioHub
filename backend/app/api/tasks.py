@@ -234,7 +234,7 @@ def _delete_single_task(container: Any, task_id: str, delete_files: bool = False
     ok = container.scheduler.delete(task_id)
     if ok:
         logger.info("[tasks] deleted id=%s title=%s delete_files=%s", task_id[:8], task.get("title"), delete_files)
-    if ok and delete_files and out_dir_str:
+    if ok and delete_files and out_dir_str and task["task_type"] not in ("repair", "incremental"):
         try:
             target = container.path_guard.assert_writable(out_dir_str, zone="staging")
             if target.is_dir():
@@ -354,6 +354,8 @@ def retry_task(
     task = container.db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
+    if task["task_type"] == "repair":
+        raise HTTPException(status_code=409, detail="请回到书库重新比对，补集任务不允许覆盖重下")
     # Protect paths outside allowed writable library_root from retry/deletion
     if task.get("output_dir"):
         out_path = Path(task["output_dir"])
@@ -414,7 +416,7 @@ def update_task_speed(
         overrides=body.custom_params,
         qq_daily_limit=qq_daily,
     ).to_dict()
-    for keep_k in ("skip", "raw_title", "fallback_sources", "trial_task_id", "min_duration_sec", "transcode_kbps"):
+    for keep_k in ("selection", "repair_mode", "skip", "raw_title", "fallback_sources", "trial_task_id", "min_duration_sec", "transcode_kbps"):
         if keep_k in cur_params:
             new_rate[keep_k] = cur_params[keep_k]
     container.db.update_task(task_id, profile=body.profile, params=new_rate)

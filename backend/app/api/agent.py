@@ -31,6 +31,9 @@ def agent_capabilities() -> Dict[str, Any]:
             "rotation": "POST /api/auth/api-key/rotate",
         },
         "endpoints": [
+            {"method": "GET", "path": "/api/books/{book_id}/compare?source=&album_id=", "desc": "只读比对目录"},
+            {"method": "GET", "path": "/api/books/{book_id}/listen/{index}", "desc": "试听本地异常章节"},
+            {"method": "POST", "path": "/api/books/{book_id}/repair", "desc": "确认后仅补选中章节，必须提供集号、标识和标题"},
             {"method": "GET", "path": "/api/books/{book_id}/audit", "desc": "只读核对单本书的章节清单与本地文件"},
             {"method": "GET", "path": "/api/agent/overview", "desc": "单次获取服务健康/账号/配额/活跃任务/告警快照"},
             {"method": "GET", "path": "/api/agent/library", "desc": "只读盘库，返回全部已入库书目及清单元信息（用于去重）"},

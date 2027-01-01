@@ -15,7 +15,7 @@
       <div class="btn-row" v-if="task">
         <button v-if="isRunning" class="btn" @click="doAction('pause')">暂停</button>
         <button v-if="canResume" class="btn btn-primary" @click="doAction('resume')">继续下载</button>
-        <button v-if="task.failed_episodes > 0 && !isRunning" class="btn" @click="retryAll">重试全部失败集</button>
+        <button v-if="task.task_type !== 'repair' && task.failed_episodes > 0 && !isRunning" class="btn" @click="retryAll">重试全部失败集</button>
         <button v-if="task.status !== 'done' && task.status !== 'cancelled'" class="btn btn-danger-outline" @click="confirmCancel">取消任务</button>
         <button class="btn btn-danger" @click="confirmDelete">删除任务</button>
       </div>
@@ -89,7 +89,7 @@
               <td class="small">{{ ep.attempts }}</td>
               <td class="small" style="color:var(--err);max-width:220px;word-break:break-word">{{ ep.last_error || '' }}</td>
               <td>
-                <button class="btn btn-sm" @click="retrySingle(ep.ep_index)">重下</button>
+                <button v-if="task.task_type !== 'repair'" class="btn btn-sm" @click="retrySingle(ep.ep_index)">重下</button>
               </td>
             </tr>
           </tbody>

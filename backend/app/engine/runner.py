@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from app.config import AppConfig
 from app.db.repo import Database
 from app.engine.abs_chapters import append_abs_chapters, find_abs_item
 from app.engine.library import finalize_book_dir
+from app.engine.book_repair import install_repair, prepare_repair
 from app.engine.manifest import (
     apply_skip_rules,
     count_completed,
@@ -246,7 +248,14 @@ class TaskRunner:
         # Incremental subscription tasks append in-place inside library_root; download tasks write staging_root
         write_zone = "any_writable" if task.get("task_type") == "incremental" else "staging"
         out_dir = self.path_guard.assert_writable(task["output_dir"], zone=write_zone)
-        out_dir.mkdir(parents=True, exist_ok=True)
+        repair = task.get("task_type") == "repair"
+        if repair:
+            subset = prepare_repair(task, self.db, self.path_guard, adapter)
+            write_book_meta = False
+            naming_template = "{index:04d} - {title}"
+            auto_clean = False
+        else:
+            out_dir.mkdir(parents=True, exist_ok=True)
 
         book_meta: Dict[str, Any] = {}
         if write_book_meta:
@@ -272,7 +281,12 @@ class TaskRunner:
         self._log(task_id, f"任务启动：source={source} album={album_id} profile={task.get('profile')}")
 
         # Load or fetch episodes & initialize/merge manifest
-        manifest = load_manifest(out_dir)
+        def checkpoint():
+            # Repair files are installed individually. The subset must never be saved over the full book.
+            if not repair:
+                save_manifest(out_dir, manifest)
+
+        manifest = subset if repair else load_manifest(out_dir)
         if manifest is None:
             album_title, ep_objs = adapter.episodes(album_id)
             if not ep_objs:
@@ -294,8 +308,8 @@ class TaskRunner:
                 episodes=ep_dicts,
                 skip_indices=skip_indices,
             )
-            save_manifest(out_dir, manifest)
-        else:
+            checkpoint()
+        elif not repair:
             if skip_indices:
                 apply_skip_rules(manifest, skip_indices)
             if task.get("task_type") == "incremental":
@@ -303,7 +317,7 @@ class TaskRunner:
                 manifest, added = merge_new_episodes(manifest, [e.to_dict() for e in ep_objs])
                 if added:
                     self._log(task_id, f"增量合并新集：+{len(added)} 集")
-            save_manifest(out_dir, manifest)
+            checkpoint()
 
         self.db.upsert_task_episodes(task_id, manifest["episodes"])
         self.db.update_task(task_id, total_episodes=len(manifest["episodes"]))
@@ -343,7 +357,7 @@ class TaskRunner:
                 fixed = reconcile_disk(out_dir, manifest)
                 if fixed:
                     self._log(task_id, f"[对账] 发现 {fixed} 集缺失或损坏，重置为待下")
-                    save_manifest(out_dir, manifest)
+                    checkpoint()
                 self.db.update_task(task_id, status="running")
 
                 todo = [
@@ -384,6 +398,14 @@ class TaskRunner:
                     info: TrackDownloadInfo,
                     kbps_limit: int,
                 ) -> Tuple[Any, int, float]:
+                    if not repair:
+                        return _download_to(out_dir, ep, use_adapter, info, kbps_limit)
+                    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".repair-") as tmp:
+                        tr, got, bps = _download_to(Path(tmp), ep, use_adapter, info, kbps_limit)
+                        install_repair(out_dir, task, ep, tr)
+                        return tr, got, bps
+
+                def _download_to(target, ep, use_adapter, info, kbps_limit):
                     ep_idx_local = int(ep["index"])
                     ext = legacy.EXT_BY_TYPE.get(info.media_type, "." + (info.media_type or "bin"))
                     raw_ep_title = str(ep.get("title") or "")
@@ -400,7 +422,9 @@ class TaskRunner:
                         narrator=narrator_str,
                         auto_clean=False,
                     )
-                    dest = str(out_dir / (base_name + ext))
+                    dest = str(target / (base_name + ext))
+                    if repair and Path(dest).parent != target:
+                        raise ValueError("补集文件名无效")
 
                     dl_t0 = time.monotonic()
                     got = self.download_fn(info.url, dest)
@@ -518,7 +542,7 @@ class TaskRunner:
                     )
 
                 def _pause_for_login_expired(ex: LoginExpired) -> Dict[str, Any]:
-                    save_manifest(out_dir, manifest)
+                    checkpoint()
                     done_cnt, total_cnt = count_completed(manifest)
                     self.db.set_account_health(source, "expired", str(ex))
                     self.db.update_task(
@@ -612,7 +636,7 @@ class TaskRunner:
                             level="WARNING",
                         )
                         if decision["should_pause"]:
-                            save_manifest(out_dir, manifest)
+                            checkpoint()
                             done_cnt, total_cnt = count_completed(manifest)
                             self.db.set_account_health(source, "risk_limited", msg)
                             self.db.update_task(
@@ -640,7 +664,7 @@ class TaskRunner:
                             return True, self.db.get_task(task_id, include_episodes=True)  # type: ignore
                         self._log(task_id, f"冷却 {cd}s 后单集试探…", level="WARNING")
                         if self._sleep_interruptible(cd, stop_event):
-                            save_manifest(out_dir, manifest)
+                            checkpoint()
                             return True, self._handle_stop(task_id, pause_reason_getter)
                         return True, None
 
@@ -664,12 +688,12 @@ class TaskRunner:
                 while pos < len(todo):
                     params = _reload_live_params()
                     if stop_event and stop_event.is_set():
-                        save_manifest(out_dir, manifest)
+                        checkpoint()
                         self.db.upsert_task_episodes(task_id, manifest["episodes"])
                         return self._handle_stop(task_id, pause_reason_getter)
 
                     if params.max_per_run and done_this_run >= params.max_per_run:
-                        save_manifest(out_dir, manifest)
+                        checkpoint()
                         self.db.upsert_task_episodes(task_id, manifest["episodes"])
                         if params.daily_limit and self._daily_quota_reached(source, params.daily_limit):
                             return self._pause_daily_quota(task_id, task, manifest, params.daily_limit)
@@ -710,7 +734,7 @@ class TaskRunner:
                         return self.db.get_task(task_id, include_episodes=True)  # type: ignore
 
                     if self._daily_quota_reached(source, params.daily_limit):
-                        save_manifest(out_dir, manifest)
+                        checkpoint()
                         self.db.upsert_task_episodes(task_id, manifest["episodes"])
                         return self._pause_daily_quota(task_id, task, manifest, params.daily_limit or 0)
 
@@ -720,11 +744,11 @@ class TaskRunner:
                         pause_s = jittered_sleep(params.batch_pause_sec, jitter_ratio=0.4)
                         self._log(task_id, f"已连续完成 {ok_in_round} 集，批间歇 {pause_s:.0f}s")
                         if self._sleep_interruptible(pause_s, stop_event):
-                            save_manifest(out_dir, manifest)
+                            checkpoint()
                             self.db.upsert_task_episodes(task_id, manifest["episodes"])
                             return self._handle_stop(task_id, pause_reason_getter)
 
-                    workers = 1 if risk_ctrl.in_cooldown_probe else max(1, min(6, int(params.cdn_workers or 1)))
+                    workers = 1 if repair or risk_ctrl.in_cooldown_probe else max(1, min(6, int(params.cdn_workers or 1)))
                     chunk_size = 1 if workers <= 1 else min(workers, len(todo) - pos)
                     if workers > 1 and params.max_per_run:
                         chunk_size = min(chunk_size, max(1, params.max_per_run - done_this_run))
@@ -750,7 +774,7 @@ class TaskRunner:
                             if early_ret is not None:
                                 return early_ret
 
-                        save_manifest(out_dir, manifest)
+                        checkpoint()
                         done_cnt, total_cnt = count_completed(manifest)
                         failed_cnt = _count_real_failures(manifest)
                         self.db.update_task(
@@ -762,7 +786,7 @@ class TaskRunner:
 
                         sl = jittered_sleep(params.sleep_sec, jitter_ratio=params.jitter_ratio)
                         if self._sleep_interruptible(sl, stop_event):
-                            save_manifest(out_dir, manifest)
+                            checkpoint()
                             return self._handle_stop(task_id, pause_reason_getter)
                         continue
 
@@ -823,7 +847,7 @@ class TaskRunner:
                                 res_tr, _, ep_bps = res_tuple
                                 _mark_episode_done(e, res_tr, info, source, inst_bps=max(ep_bps, agg_bps))
 
-                    save_manifest(out_dir, manifest)
+                    checkpoint()
                     done_cnt, total_cnt = count_completed(manifest)
                     failed_cnt = _count_real_failures(manifest)
                     self.db.update_task(
@@ -836,7 +860,7 @@ class TaskRunner:
                         return self._handle_stop(task_id, pause_reason_getter)
                     sl = jittered_sleep(params.sleep_sec, jitter_ratio=params.jitter_ratio)
                     if self._sleep_interruptible(sl, stop_event):
-                        save_manifest(out_dir, manifest)
+                        checkpoint()
                         return self._handle_stop(task_id, pause_reason_getter)
 
                 remaining = [
@@ -851,12 +875,12 @@ class TaskRunner:
                 if remaining and rnd < params.max_rounds:
                     wait = max(min(10 * rnd, 60), 120) if risk_in_round else min(10 * rnd, 60)
                     if self._sleep_interruptible(wait, stop_event):
-                        save_manifest(out_dir, manifest)
+                        checkpoint()
                         return self._handle_stop(task_id, pause_reason_getter)
 
             # Final disk reconciliation
             reconcile_disk(out_dir, manifest)
-            save_manifest(out_dir, manifest)
+            checkpoint()
             done_cnt, total_cnt = count_completed(manifest)
             missing = [e for e in manifest["episodes"] if not e.get("done")]
             final_status = "done" if not missing else ("partial" if done_cnt > 0 else "failed")

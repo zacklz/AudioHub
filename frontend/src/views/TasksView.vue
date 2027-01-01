@@ -290,7 +290,8 @@
             </template>
           </div>
 
-          <label class="checkbox-row" style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-subtle)">
+          <p v-if="deleteModal.keepFiles">补集和追更任务共用书库目录。此次仅删除任务记录，保留全部音频。</p>
+          <label v-else class="checkbox-row" style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-subtle)">
             <input type="checkbox" v-model="deleteModal.deleteFiles" />
             <span>同时删除本地已下载文件夹与音频文件</span>
           </label>
@@ -298,7 +299,7 @@
           <div v-if="deleteModal.deleteFiles" class="banner banner-err" style="margin:0;line-height:1.6">
             <strong>高危提示：</strong>勾选后将<strong>永久删除</strong>对应下载目录中的全部已下载音频文件，且不可恢复！
           </div>
-          <div v-else class="small muted">
+          <div v-else-if="!deleteModal.keepFiles" class="small muted">
             默认仅删除任务记录，保留本地已下载的音频文件夹。
           </div>
         </div>
@@ -342,6 +343,7 @@ const deleteModal = reactive({
   ids: [],
   title: '',
   isActive: false,
+  keepFiles: false,
   deleteFiles: false,
   busy: false,
 })
@@ -402,7 +404,7 @@ function shortTime(val) {
 }
 
 function typeLabel(t) {
-  return ({ download: '全量', trial: '抽检', incremental: '更新' })[t] || t
+  return ({ download: '全量', trial: '抽检', incremental: '更新', repair: '补集' })[t] || t
 }
 
 function pct(t) {
@@ -515,6 +517,7 @@ function openSingleDeleteModal(t) {
   closeMenu()
   deleteModal.open = true
   deleteModal.mode = 'single'
+  deleteModal.keepFiles = ['repair', 'incremental'].includes(t.task_type)
   deleteModal.ids = [t.id]
   deleteModal.title = t.title
   deleteModal.isActive = t.status === 'running' || t.status === 'reconciling'
@@ -530,6 +533,7 @@ function openBatchDeleteModal() {
   const suffix = picked.length > 2 ? ` 等 ${picked.length} 项` : ''
   deleteModal.open = true
   deleteModal.mode = 'batch'
+  deleteModal.keepFiles = picked.some(t => ['repair', 'incremental'].includes(t.task_type))
   deleteModal.ids = [...selectedIds.value]
   deleteModal.title = `${previewNames}${suffix}`
   deleteModal.isActive = picked.some((t) => t.status === 'running' || t.status === 'reconciling')

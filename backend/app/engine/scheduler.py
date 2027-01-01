@@ -391,6 +391,13 @@ class TaskScheduler:
                 if not task or task["status"] in ("done", "cancelled"):
                     continue
                 src = task["source"]
+                # Even when account concurrency is enabled, never run two writers in a book.
+                if task.get("output_dir") and any(
+                    (self.db.get_task(active) or {}).get("output_dir") == task["output_dir"]
+                    for active in self._active_threads
+                ):
+                    remaining.append(tid)
+                    continue
                 if not allow_same_source and src in self._active_sources.values():
                     # Account-level serial queue: keep queued to lower risk-control chance
                     remaining.append(tid)

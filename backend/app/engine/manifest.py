@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
@@ -71,10 +72,18 @@ def save_manifest(dirpath: Union[str, Path], manifest: Dict[str, Any]) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     manifest["updated_at"] = _now_str()
     p = manifest_path(d)
-    tmp = p.with_suffix(".json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, p)
+    if p.is_symlink():
+        raise ValueError("清单为软链接")
+    f = tempfile.NamedTemporaryFile("w", dir=d, prefix=".manifest-", encoding="utf-8", delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            json.dump(manifest, f, ensure_ascii=False, indent=1)
+        if p.exists():
+            tmp.chmod(p.stat().st_mode & 0o777)
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
     return p
 
 

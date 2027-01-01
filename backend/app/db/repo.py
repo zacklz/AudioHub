@@ -293,6 +293,14 @@ class Database:
             ).fetchall()
             return [self._task_row(r) for r in rows]
 
+    def book_busy(self, book_id: str, directory: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                """SELECT 1 FROM tasks WHERE (book_id=? OR output_dir=?)
+                   AND status IN ('created','running','reconciling','probing','paused') LIMIT 1""",
+                (book_id, directory),
+            ).fetchone() is not None
+
     def list_recoverable_tasks(self) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

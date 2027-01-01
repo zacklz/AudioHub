@@ -122,7 +122,7 @@ def check_book_subscription(
     for t in db.list_tasks(limit=200):
         if (
             t.get("book_id") == book_id
-            and t.get("task_type") == "incremental"
+            and t.get("task_type") in ("incremental", "repair")
             and t.get("status") in ("created", "running", "reconciling", "probing", "paused")
         ):
             return {

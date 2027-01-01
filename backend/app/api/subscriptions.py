@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from threading import Lock
+from typing import Literal, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from app.api.deps import get_container, require_auth
 from app.engine.abs_chapters import append_abs_chapters, find_abs_item
 from app.engine.book_audit import audit_book
-from app.engine.library import import_existing_library
+from app.engine.book_repair import book_folder, compare, selected_rows
+from app.engine.episode_files import valid_name
+from app.engine.library import AUDIO_EXTS, import_existing_library
+from app.engine.risk import default_rate_limit
 from app.engine.subscriptions import check_all_subscriptions, check_book_subscription
 
 books_router = APIRouter(prefix="/api/books", tags=["books"], dependencies=[Depends(require_auth)])
@@ -185,3 +190,85 @@ def check_all_subs(request: Request) -> Dict[str, Any]:
         "enqueued": sum(1 for r in results if r.get("enqueued")),
         "results": results,
     }
+
+
+class ChapterSelection(BaseModel):
+    index: int = Field(gt=0, strict=True)
+    id: str = Field(min_length=1, max_length=256)
+    title: str = Field(max_length=2048)
+
+
+class RepairRequest(BaseModel):
+    source: Literal["xima", "qqvip", "kw"]
+    album_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    selection: List[ChapterSelection] = Field(min_length=1, max_length=100)
+
+
+def _book_path(container, book_id):
+    book = container.db.get_book(book_id)
+    if not book:
+        raise HTTPException(404, "书目不存在")
+    try:
+        return book, book_folder(book, container.path_guard)
+    except (ValueError, RuntimeError, OSError):
+        raise HTTPException(400, "书目目录或清单路径不可用")
+
+
+@books_router.get("/{book_id}/compare")
+def compare_library_book(book_id: str, request: Request, source: Literal["xima", "qqvip", "kw"],
+                         album_id: str = Query(pattern=r"^[A-Za-z0-9_-]{1,128}$")):
+    container = get_container(request)
+    book, folder = _book_path(container, book_id)
+    if source not in container.adapters:
+        raise HTTPException(400, "平台不可用")
+    try:
+        return compare(book, folder, source, album_id, container.adapters[source])
+    except RuntimeError:
+        raise HTTPException(502, "平台目录读取失败，请稍后再试")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    except (OSError, KeyError, TypeError, AttributeError, OverflowError):
+        raise HTTPException(422, "无法比对，请检查本地及平台目录格式")
+
+
+_enqueue_lock = Lock()
+
+
+@books_router.post("/{book_id}/repair", status_code=201)
+def repair_book(book_id: str, body: RepairRequest, request: Request):
+    container = get_container(request)
+    plan = compare_library_book(book_id, request, body.source, body.album_id)
+    try:
+        rows = selected_rows(plan, [s.model_dump() for s in body.selection])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    params = default_rate_limit(body.source, len(rows), profile="conservative",
+                                qq_daily_limit=int(container.config.get_settings().get("qq_daily_limit") or 1500)).to_dict()
+    params.update(selection=rows, repair_mode=plan["mode"], cdn_workers=1)
+    with _enqueue_lock:
+        book, folder = _book_path(container, book_id)
+        if container.db.book_busy(book_id, str(folder)):
+            raise HTTPException(409, "本书已有进行中或暂停的任务，请先处理原任务")
+        task = container.db.create_task(task_type="repair", source=body.source, album_id=body.album_id,
+                                        book_id=book_id, title=book["title"], narrator=book.get("narrator") or "",
+                                        output_dir=str(folder), profile="conservative", params=params)
+        container.scheduler.enqueue(task["id"])
+    return {"task_id": task["id"], "count": len(rows)}
+
+
+@books_router.get("/{book_id}/listen/{index}")
+def listen_issue(book_id: str, index: int, request: Request):
+    _, folder = _book_path(get_container(request), book_id)
+    try:
+        candidates = [r for r in audit_book(folder)["issues"] if r["index"] == index
+                      and r["kind"] in ("short", "size") and r.get("folder", ".") == "."]
+        names = {r["file"] for r in candidates if valid_name(r.get("file"))}
+        if len(names) == 1:
+            file = folder / names.pop()
+            if (file.suffix.lower() in AUDIO_EXTS and not file.is_symlink() and file.is_file()
+                    and file.resolve().parent == folder and not file.name.startswith(".")):
+                return FileResponse(file, headers={"Cache-Control": "private, no-store",
+                                                   "X-Content-Type-Options": "nosniff"})
+    except (ValueError, KeyError, OSError, TypeError, OverflowError):
+        pass
+    raise HTTPException(404, "没有可唯一定位的异常音频，请重新体检")
