@@ -644,7 +644,7 @@ def test_account_vip_info_parsing_and_persistence(tmp_env, monkeypatch):
             "data": {"uid": 888, "nickname": "喜马测试号", "isVip": False},
         },
     )
-    monkeypatch.setattr(xm, "track_url", lambda tid, force_refresh=False: (_ for _ in ()).throw(RuntimeError("playUrlList 为空")))
+    monkeypatch.setattr(xm, "_fetch_base_info", lambda _: {"ret": 0, "trackInfo": {"playUrlList": []}})
     xh = xm.account_status()
     assert xh.status == "ok"
     assert xh.extra["nickname"] == "喜马测试号"
