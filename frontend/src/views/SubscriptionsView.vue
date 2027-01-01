@@ -7,7 +7,7 @@
       </div>
       <div class="btn-row">
         <button v-if="activeTab === 'library'" class="btn" :disabled="auditing || !filteredBooks.length"
-                title="只读核对当前列表的本地清单和文件，不会启动下载" @click="auditBooks(filteredBooks)">
+                title="只读检查清单和文件。无清单时按目录核对编号，不会启动下载" @click="auditBooks(filteredBooks)">
           {{ auditing ? auditProgress : '体检当前列表' }}
         </button>
         <button v-if="activeTab === 'library'" class="btn" :disabled="importing" @click="importLibrary">
@@ -82,18 +82,13 @@
               <td style="min-width:180px">
                 <strong>{{ b.title }}</strong>
                 <div v-if="audits[b.id]" class="audit small">
-                  <span v-if="audits[b.id].status === 'ok'" class="badge badge-ok">
-                    已核对 {{ audits[b.id].checked }} 集
-                  </span>
-                  <details v-else-if="audits[b.id].issues?.length">
-                    <summary>发现 {{ audits[b.id].issues.length }} 项异常</summary>
-                    <ul>
-                      <li v-for="(issue, idx) in audits[b.id].issues" :key="idx">
-                        {{ issue.kind === 'gap' ? '' : '第 ' + issue.index + ' 集 · ' }}{{ issue.message }}
-                      </li>
-                    </ul>
-                  </details>
-                  <span v-else class="muted">{{ audits[b.id].reason }}</span>
+                  <span v-if="audits[b.id].status === 'unverified'" class="muted">{{ audits[b.id].reason }}</span>
+                  <template v-else>
+                    <span class="badge" :class="auditClass(audits[b.id])">{{ auditLabel(audits[b.id]) }}</span>
+                    <button class="btn btn-sm" @click="preview = { title: b.title, report: audits[b.id] }">
+                      {{ audits[b.id].issues?.length || audits[b.id].matches?.length ? '修复预览' : '查看范围' }}
+                    </button>
+                  </template>
                 </div>
                 <div class="small muted" style="word-break:break-all">{{ shortDir(b.library_dir) }}</div>
               </td>
@@ -283,6 +278,7 @@
       </div>
     </template>
 
+    <BookAuditPreview v-if="preview" :title="preview.title" :report="preview.report" @close="preview = null" />
     <AlbumWorkflowModal
       v-if="selectedAlbum"
       :album="selectedAlbum"
@@ -297,6 +293,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, formatPlayCount, showToast, sourceLabel } from '../api/client'
+import BookAuditPreview from '../components/BookAuditPreview.vue'
 import AlbumWorkflowModal from '../components/AlbumWorkflowModal.vue'
 
 const router = useRouter()
@@ -311,7 +308,21 @@ const importing = ref(false)
 const checkingAll = ref(false)
 const busyId = ref('')
 
+const preview = ref(null)
 const audits = ref({})
+
+function auditClass(report) {
+  if (report.status === 'review') return 'badge-warn'
+  return report.mode === 'filenames' ? 'badge-info' : 'badge-ok'
+}
+
+function auditLabel(report) {
+  const summary = report.mode === 'filenames' ? `按文件名检查 ${report.checked} 个文件` : `已核对 ${report.checked} 集`
+  if (report.issues?.length) return summary + ` · ${report.issues.length} 项待核对`
+  if (report.matches?.length) return summary + ` · ${report.matches.length} 个名称差异`
+  return summary
+}
+
 const auditing = ref(false)
 const auditProgress = ref('')
 
@@ -319,6 +330,7 @@ async function auditBooks(selected) {
   if (auditing.value) return
   const queue = [...selected]
   auditing.value = true
+  let filenames = 0
   let review = 0
   let unavailable = 0
   try {
@@ -327,6 +339,7 @@ async function auditBooks(selected) {
       try {
         const result = await api.get(`/api/books/${book.id}/audit`)
         audits.value[book.id] = result
+        if (result.mode === 'filenames' && result.checked) filenames++
         if (result.status === 'review') review++
         if (result.status === 'unverified') unavailable++
       } catch (err) {
@@ -335,7 +348,7 @@ async function auditBooks(selected) {
         unavailable++
       }
     }
-    showToast(`已体检 ${queue.length} 本，${review} 本有异常，${unavailable} 本无法核对`,
+    showToast(`已体检 ${queue.length} 本（按文件名 ${filenames} 本），${review} 本待核对，${unavailable} 本无法核对`,
       review || unavailable ? 'warn' : 'ok')
   } finally {
     auditing.value = false
@@ -576,10 +589,7 @@ onMounted(load)
 </script>
 
 <style scoped>
-.audit { margin-block: 6px; white-space: normal; }
-.audit summary { cursor: pointer; color: var(--err); }
-.audit ul { max-height: 13rem; overflow: auto; margin: 6px 0; padding-left: 18px; min-width: 16rem; }
-
+.audit { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-block: 6px; white-space: normal; }
 .toggle-switch {
   position: relative;
   display: inline-flex;

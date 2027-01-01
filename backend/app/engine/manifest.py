@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
+from app.engine.episode_files import EpisodeFiles
+
 MANIFEST_FILENAME = ".manifest.json"
 
 
@@ -154,22 +156,15 @@ def reconcile_disk(
     """Disk-as-truth reconciliation (PRD §5.5): reset done=False if file is missing or corrupted/mismatched."""
     d = Path(dirpath)
     fixed = 0
-    for e in manifest.get("episodes") or []:
+    rows = manifest.get("episodes") or []
+    files = EpisodeFiles(d, rows)
+    for e in rows:
         if not e.get("done"):
             continue
-        fname = e.get("file") or ""
-        fp = d / fname
-        if not fname or not fp.is_file():
-            e.update(done=False, file=None, size=0)
-            fixed += 1
-            continue
-        actual_size = fp.stat().st_size
-        if actual_size <= min_valid_bytes:
-            e.update(done=False, file=None, size=0)
-            fixed += 1
-            continue
         recorded_size = int(e.get("size") or 0)
-        if recorded_size > 0 and actual_size != recorded_size:
+        fp, _ = files.lookup(e.get("file"), recorded_size, min_valid_bytes)
+        actual_size = fp.stat().st_size if fp is not None else 0
+        if actual_size <= min_valid_bytes or (recorded_size > 0 and actual_size != recorded_size):
             e.update(done=False, file=None, size=0)
             fixed += 1
     return fixed
