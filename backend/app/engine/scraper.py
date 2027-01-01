@@ -144,6 +144,47 @@ def browse_media_dir(path_guard: PathGuard, rel_path: str = "") -> Dict[str, Any
     }
 
 
+def _preview_field(meta: Dict[str, Any], key: str, warnings: List[str], *, person: bool = False) -> str:
+    value = meta.get(key)
+    if value is None:
+        return ""
+    if person and isinstance(value, list):
+        if any(not isinstance(entry, str) for entry in value):
+            warnings.append(f"metadata.json 的 {key} 含无效姓名，已跳过异常项。")
+        return next((entry.strip() for entry in value if isinstance(entry, str) and entry.strip()), "")
+    if isinstance(value, str):
+        return value.strip()
+    if key == "publishedYear" and type(value) is int:
+        return str(value)
+    warnings.append(f"metadata.json 的 {key} 格式异常，已忽略该字段。")
+    return ""
+
+
+def _read_preview_text(path: Path, warnings: List[str]) -> Optional[str]:
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except UnicodeDecodeError:
+        warnings.append(f"{path.name} 不是有效的 UTF-8 文本，未载入。")
+    except OSError:
+        warnings.append(f"{path.name} 读取失败，请检查文件权限。")
+    return None
+
+
+def _read_preview_meta(path: Path, warnings: List[str]) -> Dict[str, Any]:
+    raw = _read_preview_text(path, warnings)
+    if raw is None:
+        return {}
+    try:
+        meta = json.loads(raw)
+    except (ValueError, RecursionError):
+        warnings.append("metadata.json 解析失败，已使用目录信息。")
+        return {}
+    if not isinstance(meta, dict):
+        warnings.append("metadata.json 顶层应为对象，已使用目录信息。")
+        return {}
+    return meta
+
+
 def scan_source_dir(
     path_guard: PathGuard,
     rel_path: str,
@@ -185,30 +226,22 @@ def scan_source_dir(
             existing_source = msrc
         existing_album_id = str(manifest.get("album_id") or "").strip()
 
+    metadata_warnings: List[str] = []
     meta_file = safe_dir / "metadata.json"
     if meta_file.is_file():
-        existing_scrape_files.append("metadata.json")
-        try:
-            m = json.loads(meta_file.read_text(encoding="utf-8"))
-            if m.get("title"):
-                guessed_title = str(m["title"]).strip()
-            if m.get("narrators"):
-                guessed_narrator = str(m["narrators"][0]).strip()
-            if m.get("authors"):
-                existing_author = str(m["authors"][0]).strip()
-            if m.get("publishedYear"):
-                existing_year = str(m["publishedYear"]).strip()
-            if m.get("description"):
-                existing_intro = str(m["description"]).strip()
-        except Exception:
-            pass
-    if (safe_dir / "description.txt").is_file():
-        existing_scrape_files.append("description.txt")
+        existing_scrape_files.append(meta_file.name)
+        meta = _read_preview_meta(meta_file, metadata_warnings)
+        guessed_title = _preview_field(meta, "title", metadata_warnings) or guessed_title
+        narrator = _preview_field(meta, "narrators", metadata_warnings, person=True)
+        guessed_narrator = narrator or guessed_narrator
+        existing_author = _preview_field(meta, "authors", metadata_warnings, person=True)
+        existing_year = _preview_field(meta, "publishedYear", metadata_warnings)
+        existing_intro = _preview_field(meta, "description", metadata_warnings)
+    description = safe_dir / "description.txt"
+    if description.is_file():
+        existing_scrape_files.append(description.name)
         if not existing_intro:
-            try:
-                existing_intro = (safe_dir / "description.txt").read_text(encoding="utf-8", errors="ignore").strip()
-            except Exception:
-                pass
+            existing_intro = _read_preview_text(description, metadata_warnings) or ""
     for cname in _COVER_NAMES:
         if (safe_dir / cname).is_file():
             existing_cover = cname
@@ -273,6 +306,7 @@ def scan_source_dir(
         "has_manifest": manifest is not None,
         "has_existing_scrape": has_existing_scrape,
         "existing_scrape_files": existing_scrape_files,
+        "metadata_warnings": metadata_warnings,
         "existing_source": existing_source,
         "existing_album_id": existing_album_id,
         "non_mp3_count": non_mp3_count,

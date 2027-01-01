@@ -181,6 +181,10 @@
             </div>
           </div>
 
+          <div v-if="scanned.metadata_warnings?.length" class="banner banner-warn mb-3 small" role="alert">
+            <strong>部分元数据未能载入，请在整理前核对。</strong>
+            <div v-for="warning in scanned.metadata_warnings" :key="warning">{{ warning }}</div>
+          </div>
           <div v-if="scanned.has_existing_scrape" class="banner banner-warn mb-3 small">
             本地已有刮削数据（{{ (scanned.existing_scrape_files || []).join(' / ') }}），确认执行后将覆盖现有元数据与命名。
           </div>
@@ -340,6 +344,7 @@
         <div class="modal-body">
           <div v-if="confirmModal.isOverwrite" class="banner banner-warn mb-3 small">
             {{ confirmModal.warningText }}
+            <div v-if="scanned?.metadata_warnings?.length">原有元数据读取异常，请确认已核对书名、作者、演播者和简介。</div>
           </div>
           <div class="small" style="display:flex;flex-direction:column;gap:6px">
             <div><strong>书名：</strong>{{ meta.title }}</div>
