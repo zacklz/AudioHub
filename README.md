@@ -5,7 +5,7 @@
 <h1 align="center">Audio Hub</h1>
 
 <p align="center">
-  自托管有声书归档、元数据整理与追更管理工具，适合部署在 NAS 配合 Audiobookshelf 等本地播放器使用（<code>v0.6.0</code>）
+  自托管有声书归档、元数据整理与追更管理工具，适合部署在 NAS 配合 Audiobookshelf 等本地播放器使用（<code>v0.6.1</code>）
 </p>
 
 ---
