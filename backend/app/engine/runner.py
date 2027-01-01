@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.adapters.base import LoginExpired, RiskSignalError, SourceAdapter, TrackDownloadInfo, TrackInfo
+from app.adapters.base import LoginExpired, RiskSignalError, SourceAdapter, TrackDownloadInfo, TrackInfo, TrackPermissionDenied
 from app.adapters.legacy_audioget import audioget as legacy
 from app.config import AppConfig
 from app.db.repo import Database
@@ -620,6 +620,20 @@ class TaskRunner:
                 def _handle_ep_exception(ep: Dict[str, Any], ex: Exception, try_fb: bool = True) -> Tuple[bool, Optional[Dict[str, Any]]]:
                     """Handle non-LoginExpired episode failure. Returns (was_risk_signal, early_stop_task)."""
                     nonlocal fail_in_round, risk_in_round
+                    if isinstance(ex, TrackPermissionDenied):
+                        checkpoint()
+                        done, total = count_completed(manifest)
+                        msg = f"目录编号 {ep['index']} · {ex}"
+                        self.db.update_task_episode(task_id, int(ep["index"]), last_error=msg)
+                        self.db.update_task(task_id, status="paused", pause_reason="chapter_permission",
+                                            done_episodes=done, total_episodes=total, last_error=msg,
+                                            next_resume_at=None)
+                        self._log(task_id, msg, level="WARNING")
+                        self._emit("task.paused", {
+                            "task_id": task_id, "title": clean_book, "source": source,
+                            "done": done, "total": total, "reason": "chapter_permission", "message": msg,
+                        }, task_id=task_id, severity="warning")
+                        return True, self.db.get_task(task_id, include_episodes=True)
                     if try_fb and _try_fallback(ep):
                         return False, None
                     e_id = str(ep["id"])

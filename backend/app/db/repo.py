@@ -601,6 +601,10 @@ class Database:
                     d["extra"] = parsed if isinstance(parsed, dict) else {}
                 except ValueError:
                     d["extra"] = {}
+                # Older builds inferred VIP status from a free trailer. Ignore that cached badge.
+                extra = d["extra"]
+                if r["source"] == "xima" and extra.get("is_vip") and not extra.get("membership_source"):
+                    extra.update(is_vip=None, vip_type="会员状态待检测", vip_expire_at="")
                 out[r["source"]] = d
             return out
 

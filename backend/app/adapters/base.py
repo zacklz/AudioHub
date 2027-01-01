@@ -9,6 +9,10 @@ from app.adapters.legacy_audioget import audioget as legacy_audioget
 LoginExpired = legacy_audioget.LoginExpired
 
 
+class TrackPermissionDenied(RuntimeError):
+    """The platform explicitly denied this chapter for the current account."""
+
+
 class RiskSignalError(RuntimeError):
     """Raised when upstream returns a rate-limit / risk-control signal."""
 

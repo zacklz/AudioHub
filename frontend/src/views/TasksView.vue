@@ -429,6 +429,7 @@ function pauseReasonLabel(r) {
     max_per_run: '阶段自动休息',
     daily_quota: '今日配额已满',
     risk_cooldown: '触发限流风控',
+    chapter_permission: '章节未授权，请核对账号后手动继续',
     auth_expired: '登录态失效',
     user: '手动暂停',
     shutdown: '重启暂停待恢复',

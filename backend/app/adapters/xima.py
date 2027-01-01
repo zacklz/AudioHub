@@ -20,11 +20,12 @@ from app.adapters.base import (
     SourceAdapter,
     TrackDownloadInfo,
     TrackInfo,
+    TrackPermissionDenied,
 )
 from app.adapters.legacy_audioget import audioget as legacy
 from app.config import AppConfig
 
-# Verified VIP test track from audioget.py (凡人修仙传 VIP track)
+# This is a free trailer. Keep the legacy identifier only for API health checks.
 XIMA_VIP_TEST_TRACK_ID = "891798236"
 QR_TTL_SECONDS = 300
 UA_XIMA_MOBILE = (
@@ -284,8 +285,7 @@ class XimalayaAdapter(SourceAdapter):
         if not isinstance(data, dict):
             return {}
         nickname = str(data.get("nickname") or data.get("nickName") or "").strip()
-        uid = str(data.get("uid") or "").strip()
-        raw_svip = bool(data.get("isSvip") or data.get("isMasterVip") or data.get("svip"))
+        raw_svip = any(data.get(k) in (True, 1, "1", "true") for k in ("isSvip", "isMasterVip", "svip"))
         raw_vip = data.get("isVip")
         if raw_vip is None and "isPaidVip" in data:
             raw_vip = data.get("isPaidVip")
@@ -305,15 +305,15 @@ class XimalayaAdapter(SourceAdapter):
         type_str = str(raw_type).strip()
         type_low = type_str.lower()
 
-        if raw_svip or type_low in ("svip", "2") or "svip" in type_low or "大师" in type_str:
-            is_vip = True
-            vip_type = type_str if (type_str and not type_str.isdigit() and len(type_str) > 1) else "喜马 SVIP"
-        elif raw_vip is True or raw_vip == 1 or (isinstance(raw_type, int) and raw_type > 0):
-            is_vip = True
-            vip_type = type_str if (type_str and not type_str.isdigit() and len(type_str) > 1) else "喜马 VIP"
-        elif raw_vip is False or raw_vip == 0 or nickname or uid:
+        if raw_vip in (False, 0, "0", "false") and not raw_svip:
             is_vip = False
             vip_type = "普通用户"
+        elif raw_svip or type_low in ("svip", "2") or "svip" in type_low or "大师" in type_str:
+            is_vip = True
+            vip_type = type_str if (type_str and not type_str.isdigit() and len(type_str) > 1) else "喜马 SVIP"
+        elif raw_vip in (True, 1, "1", "true") or (isinstance(raw_type, int) and raw_type > 0):
+            is_vip = True
+            vip_type = type_str if (type_str and not type_str.isdigit() and len(type_str) > 1) else "喜马 VIP"
 
         return {
             "nickname": nickname,
@@ -508,6 +508,8 @@ class XimalayaAdapter(SourceAdapter):
             else:
                 raise RuntimeError(f"baseInfo ret={ret} msg={msg}")
         info = (body.get("data") or {}).get("trackInfo") or body.get("trackInfo") or {}
+        if info.get("isPaid") and info.get("isAuthorized") is False:
+            raise TrackPermissionDenied("当前账号未获本章节的播放授权，请在喜马拉雅核对账号和专辑权限")
         urls = []
         for it in info.get("playUrlList") or []:
             enc = it.get("url")
@@ -597,32 +599,18 @@ class XimalayaAdapter(SourceAdapter):
                 status="expired",
                 message="喜马拉雅登录态已过期或未登录：请重新扫码登录",
             )
+        # Account membership and chapter entitlements are independent of playability.
         extra = dict(self._last_user_extra)
+        extra["membership_source"] = "profile"
         try:
-            self.track_url(XIMA_VIP_TEST_TRACK_ID)
-            if extra.get("is_vip") is not True:
-                extra["is_vip"] = True
-                if not extra.get("vip_type") or extra.get("vip_type") == "普通用户":
-                    extra["vip_type"] = "喜马 VIP"
-            return AccountHealth(source=self.name, status="ok", message="登录态有效", extra=extra)
-        except LoginExpired as ex:
-            return AccountHealth(source=self.name, status="expired", message=str(ex))
-        except RiskSignalError as ex:
-            return AccountHealth(
-                source=self.name,
-                status="risk_limited",
-                message=f"登录态有效，但接口正处风控冷却中（无需重复扫码，等待冷却恢复即可）：{ex}",
-                extra=extra,
-            )
-        except Exception as ex:
-            if extra.get("is_vip") is False:
-                return AccountHealth(
-                    source=self.name,
-                    status="ok",
-                    message="登录态有效（当前为普通用户，VIP 集需开通会员）",
-                    extra=extra,
-                )
-            return AccountHealth(source=self.name, status="expired", message=f"校验失败：{ex}", extra=extra)
+            probe = self._fetch_base_info(XIMA_VIP_TEST_TRACK_ID)
+        except Exception:
+            return AccountHealth(self.name, "error", "播放服务暂不可用，请稍后检测", extra=extra)
+        if probe.get("ret") in (1001, 3005):
+            return AccountHealth(self.name, "risk_limited", "播放接口暂时受限，无需重复扫码", extra=extra)
+        if probe.get("ret") not in (0, 200) or not self._last_user_extra:
+            return AccountHealth(self.name, "error", "账号或播放服务状态暂无法确认，请稍后检测", extra=extra)
+        return AccountHealth(self.name, "ok", "登录态有效，具体章节以平台授权为准", extra=extra)
 
     # ---------------------------- QR Login ----------------------------
 

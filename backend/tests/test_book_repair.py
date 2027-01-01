@@ -199,3 +199,24 @@ def test_incremental_task_delete_never_removes_book(demo):
                             narrator="", output_dir=str(folder), params={}, profile="conservative", status="done")
     assert client.delete("/api/tasks/" + task["id"] + "?delete_files=true").status_code == 200
     assert len(list(folder.glob("*.mp3"))) == 2 and load_manifest(folder)
+
+
+def test_permission_denied_pauses_without_retry_or_marking_login_expired(demo):
+    from app.adapters.base import TrackPermissionDenied
+    client, c, folder, base = demo
+    selected = preview(client, base).json()["candidates"]
+    tid = submit(client, base, selected).json()["task_id"]
+    adapter = c.adapters["xima"]
+    adapter.track_url.side_effect = TrackPermissionDenied("未授权")
+    before = load_manifest(folder)
+    health = c.db.get_all_account_health()
+    task = c.runner.run(tid, adapter)
+    assert task["status"] == "paused" and task["pause_reason"] == "chapter_permission"
+    assert "目录编号 2" in task["last_error"]
+    assert task["next_resume_at"] is None and task["failed_episodes"] == 0
+    assert adapter.track_url.call_count == 1
+    assert all(row["attempts"] == 0 for row in c.db.get_task_episodes(tid))
+    assert not c.db.list_recoverable_tasks()
+    assert c.db.get_all_account_health() == health
+    assert load_manifest(folder) == before
+    assert len(list(folder.glob("*.mp3"))) == 2

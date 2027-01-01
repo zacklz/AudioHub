@@ -26,6 +26,7 @@ _REASON_LABELS = {
     "max_per_run": "阶段自动休息（本轮已下满上限，保护账号防风控）",
     "daily_quota": "今日下载配额已满（保护账号，次日自动继续）",
     "risk_cooldown": "触发平台限流风控，已暂停冷却",
+    "chapter_permission": "当前账号未获章节播放授权，请核对后手动继续",
     "auth_expired": "账号登录态失效，请重新扫码或更新凭据",
     "user": "手动暂停",
     "shutdown": "服务重启暂停（重启后自动恢复）",
